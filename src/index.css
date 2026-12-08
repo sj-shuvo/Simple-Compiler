@@ -1,0 +1,112 @@
+@import "tailwindcss";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* Dimmed Slate (Dark Default — inspired by GitHub Dark Dimmed / One Dark Pro) */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-chrome: #171a21;
+  --bg-canvas: #1e222b;
+  --bg-surface: #252a35;
+  --bg-surface-solid: #252a35;
+  --bg-hover: #2e3442;
+  --bg-subtle: rgba(255, 255, 255, 0.04);
+  --bg-editor: #1e222b;
+  --border-hairline: #3a4254;
+  --border-strong: #4d576e;
+  --text-primary: #e3e8f0;
+  --text-secondary: #a0aabf;
+  --text-muted: #6f7a90;
+  --cta-bg: #2ea07b;
+  --cta-text: #f5f6f8;
+  --scrollbar-thumb: rgba(160, 170, 191, 0.22);
+  --scrollbar-thumb-hover: rgba(160, 170, 191, 0.4);
+}
+
+/* Soft Alabaster (Light — inspired by Catppuccin Latte / Soft Paper) */
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-chrome: #eceff4;
+  --bg-canvas: #f5f6f8;
+  --bg-surface: #fafafc;
+  --bg-surface-solid: #fafafc;
+  --bg-hover: #e2e6ee;
+  --bg-subtle: rgba(31, 36, 48, 0.035);
+  --bg-editor: #f5f6f8;
+  --border-hairline: #cbd2df;
+  --border-strong: #aeb8ca;
+  --text-primary: #1f2430;
+  --text-secondary: #525b6c;
+  --text-muted: #7b8496;
+  --cta-bg: #2c3545;
+  --cta-text: #f5f6f8;
+  --scrollbar-thumb: rgba(82, 91, 108, 0.22);
+  --scrollbar-thumb-hover: rgba(82, 91, 108, 0.4);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+/* Ergonomic thin scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+/* Subtle Monaco inline highlight for token/line jump */
+.monaco-token-highlight {
+  background-color: rgba(46, 160, 123, 0.22);
+  border-bottom: 1.5px solid #2ea07b;
+  border-radius: 2px;
+}
+
+[data-theme="light"] .monaco-token-highlight {
+  background-color: rgba(44, 53, 69, 0.12);
+  border-bottom: 1.5px solid #2c3545;
+}
+
+.monaco-line-highlight {
+  background-color: rgba(255, 255, 255, 0.04);
+}
+
+[data-theme="light"] .monaco-line-highlight {
+  background-color: rgba(31, 36, 48, 0.04);
+}

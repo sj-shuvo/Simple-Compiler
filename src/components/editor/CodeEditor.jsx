@@ -1,0 +1,201 @@
+import React, { useEffect, useRef } from 'react';
+import Editor from '@monaco-editor/react';
+import { DIALECTS } from '../../compiler/languages/dialects.js';
+
+export default function CodeEditor({
+  code,
+  onChange,
+  dialect,
+  theme,
+  errors = [],
+  highlightedToken,
+  onRunShortcut,
+}) {
+  const editorRef = useRef(null);
+  const monacoRef = useRef(null);
+  const decorationsRef = useRef([]);
+
+  const dialectMeta = DIALECTS[dialect] || DIALECTS.c;
+
+  const handleBeforeMount = (monaco) => {
+    // Dimmed Slate (Dark) — #1E222B canvas
+    monaco.editor.defineTheme('chronos-dark', {
+      base: 'vs-dark',
+      inherit: true,
+      rules: [
+        { token: 'comment', foreground: '6F7A90', fontStyle: 'italic' },
+        { token: 'keyword', foreground: 'C792EA', fontStyle: 'bold' },
+        { token: 'type', foreground: '82AAFF' },
+        { token: 'string', foreground: 'C3E88D' },
+        { token: 'number', foreground: 'F78C6C' },
+        { token: 'operator', foreground: '89DDFF' },
+        { token: 'delimiter', foreground: 'A0AABF' },
+      ],
+      colors: {
+        'editor.background': '#1E222B',
+        'editor.foreground': '#E3E8F0',
+        'editor.lineHighlightBackground': '#252A35',
+        'editor.selectionBackground': '#3A4254',
+        'editorCursor.foreground': '#2EA07B',
+        'editorLineNumber.foreground': '#525C70',
+        'editorLineNumber.activeForeground': '#A0AABF',
+        'editorGutter.background': '#1E222B',
+        'editorWidget.background': '#252A35',
+        'editorWidget.border': '#3A4254',
+      },
+    });
+
+    // Soft Alabaster (Light) — #F5F6F8 canvas
+    monaco.editor.defineTheme('chronos-light', {
+      base: 'vs',
+      inherit: true,
+      rules: [
+        { token: 'comment', foreground: '7B8496', fontStyle: 'italic' },
+        { token: 'keyword', foreground: '7C3AED', fontStyle: 'bold' },
+        { token: 'type', foreground: '2563EB' },
+        { token: 'string', foreground: '15803D' },
+        { token: 'number', foreground: 'B45309' },
+        { token: 'operator', foreground: '0E7490' },
+        { token: 'delimiter', foreground: '525B6C' },
+      ],
+      colors: {
+        'editor.background': '#F5F6F8',
+        'editor.foreground': '#1F2430',
+        'editor.lineHighlightBackground': '#ECEFF4',
+        'editor.selectionBackground': '#CBD2DF',
+        'editorCursor.foreground': '#2C3545',
+        'editorLineNumber.foreground': '#9AA3B5',
+        'editorLineNumber.activeForeground': '#1F2430',
+        'editorGutter.background': '#F5F6F8',
+        'editorWidget.background': '#FAFAFC',
+        'editorWidget.border': '#CBD2DF',
+      },
+    });
+  };
+
+  const handleMount = (editor, monaco) => {
+    editorRef.current = editor;
+    monacoRef.current = monaco;
+
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
+      if (onRunShortcut) onRunShortcut();
+    });
+  };
+
+  // Sync error squiggles into Monaco
+  useEffect(() => {
+    const editor = editorRef.current;
+    const monaco = monacoRef.current;
+    if (!editor || !monaco) return;
+    const model = editor.getModel();
+    if (!model) return;
+
+    const markers = (errors || []).map((err) => {
+      const line = Math.max(1, Math.min(err.line || 1, model.getLineCount()));
+      const maxCol = model.getLineMaxColumn(line);
+      const col = Math.max(1, Math.min(err.column || 1, maxCol));
+      return {
+        severity: monaco.MarkerSeverity.Error,
+        startLineNumber: line,
+        startColumn: col,
+        endLineNumber: line,
+        endColumn: Math.min(maxCol, col + 6),
+        message: `[Phase ${err.phase}] ${err.message}`,
+      };
+    });
+
+    monaco.editor.setModelMarkers(model, 'chronos-compiler', markers);
+  }, [errors, code]);
+
+  // Bidirectional token / line highlight
+  useEffect(() => {
+    const editor = editorRef.current;
+    const monaco = monacoRef.current;
+    if (!editor || !monaco || !highlightedToken) return;
+
+    const model = editor.getModel();
+    if (!model) return;
+
+    const line = Math.max(1, Math.min(highlightedToken.line || 1, model.getLineCount()));
+    const maxCol = model.getLineMaxColumn(line);
+    const startCol = Math.max(1, Math.min(highlightedToken.column || 1, maxCol));
+    const endCol = Math.max(
+      startCol + 1,
+      Math.min(highlightedToken.endColumn || startCol + 1, maxCol)
+    );
+
+    editor.revealLineInCenter(line);
+    if (highlightedToken.focus) {
+      editor.setPosition({ lineNumber: line, column: startCol });
+      editor.focus();
+    }
+
+    decorationsRef.current = editor.deltaDecorations(decorationsRef.current, [
+      {
+        range: new monaco.Range(line, 1, line, 1),
+        options: {
+          isWholeLine: true,
+          className: 'monaco-line-highlight',
+        },
+      },
+      {
+        range: new monaco.Range(line, startCol, line, endCol),
+        options: {
+          inlineClassName: 'monaco-token-highlight',
+        },
+      },
+    ]);
+  }, [highlightedToken]);
+
+  const lineCount = code.split('\n').length;
+
+  return (
+    <div className="flex flex-col h-full bg-[var(--bg-editor)]">
+      {/* Ultra-slim 38px File Bar */}
+      <div className="h-[38px] shrink-0 px-4 flex items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--bg-chrome)]">
+        <span className="font-mono text-xs font-medium text-[var(--text-secondary)]">
+          {dialectMeta.fileName}
+        </span>
+        <span className="font-mono text-[11px] text-[var(--text-muted)]">
+          {lineCount} {lineCount === 1 ? 'line' : 'lines'}
+        </span>
+      </div>
+
+      {/* Distraction-free Monaco Canvas */}
+      <div className="flex-1 min-h-0">
+        <Editor
+          height="100%"
+          language={dialectMeta.monacoLang}
+          value={code}
+          theme={theme === 'dark' ? 'chronos-dark' : 'chronos-light'}
+          beforeMount={handleBeforeMount}
+          onMount={handleMount}
+          onChange={(val) => onChange(val ?? '')}
+          options={{
+            fontFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, monospace',
+            fontSize: 13.5,
+            lineHeight: 22.5,
+            minimap: { enabled: false },
+            scrollBeyondLastLine: false,
+            automaticLayout: true,
+            smoothScrolling: true,
+            cursorBlinking: 'smooth',
+            cursorSmoothCaretAnimation: 'on',
+            padding: { top: 16, bottom: 16 },
+            renderLineHighlight: 'line',
+            tabSize: 4,
+            lineNumbersMinChars: 3,
+            glyphMargin: false,
+            folding: true,
+            overviewRulerBorder: false,
+            hideCursorInOverviewRuler: true,
+            scrollbar: {
+              verticalScrollbarSize: 6,
+              horizontalScrollbarSize: 6,
+            },
+          }}
+        />
+      </div>
+    </div>
+  );
+}
