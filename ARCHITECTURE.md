@@ -1,80 +1,68 @@
-# Chronos — Client-Side 6-Phase Compiler Architecture
+# Chronos Compiler Studio — Architecture & Viva Guide
 
-Chronos is a 100% browser-based C, C++, and Java compiler and virtual machine. **Phase 1** and **Phase 2** are driven directly by authentic **`1_lexer.l`** (Flex/Lex) and **`2_parser.y`** (Bison/Yacc) specifications loaded via Vite `?raw` imports, and compiled intermediate code executes inside a sandboxed Web Worker.
+Chronos pairs a minimalist **React + Vite** workbench with a genuine, textbook **Flex + Bison + C99** 6-phase compiler (`compiler/`) and a lightweight **Node.js + Express** bridge (`server/index.js`) that auto-rebuilds on `.l`/`.y`/`.c` edits and runs compiled C, C++, and Java natively with real `stdin`.
 
-## Directory Structure (`src/compiler/`)
+---
 
-```text
-src/compiler/
-├── phases/
-│   ├── 1_lexer.l                   # Phase 1: Authentic Flex/Lex token & regex rules
-│   ├── 2_parser.y                  # Phase 2: Authentic Bison/Yacc tokens, precedence & CFG rules
-│   ├── 3_semanticAnalyzer.js       # Phase 3: Two-pass scope, type checks & Symbol Table
-│   ├── 4_intermediateCodeGen.js    # Phase 4: AST -> Three-Address Code (TAC)
-│   ├── 5_codeOptimizer.js          # Phase 5: Constant folding, copy propagation, dead-code elimination
-│   └── 6_targetCodeGen.js          # Phase 6: Optimized TAC -> Pseudo x86-64 Assembly
-├── engine/
-│   ├── lexEngine.js                # Browser Flex runner (imports ../phases/1_lexer.l?raw)
-│   └── yaccEngine.js               # Browser Bison runner (imports ../phases/2_parser.y?raw)
-├── languages/
-│   ├── dialects.js                 # C, C++, Java configs & starter presets
-│   └── stdlib.js                   # Standard library definitions
-├── runtime/
-│   └── virtualMachine.worker.js    # Sandboxed Web Worker TAC virtual machine
-└── pipeline.js                     # Orchestrates Phases 1 -> 6 sequentially
-```
-
-## Pipeline Data Flow
+## 1. End-to-End Data Flow
 
 ```text
-Source Code (C / C++ / Java)
-  │
-  ▼  [1_lexer.l ──► engine/lexEngine.js]
-Token Stream [{ id, type, category, value, line, column }]
-  │
-  ▼  [2_parser.y ──► engine/yaccEngine.js]
-Abstract Syntax Tree (JSON AST)
-  │
-  ▼  [3_semanticAnalyzer.js]  ◄── [languages/stdlib.js]
-Validated Symbol Table + Type/Scope Checks + Warnings
-  │
-  ▼  [4_intermediateCodeGen.js]
-Unoptimized Three-Address Code (TAC)
-  │
-  ▼  [5_codeOptimizer.js]
-Optimized TAC (Constant Folding, Copy Prop, Dead-Code Removal) + Diff Log
-  │
-  ├──► [6_targetCodeGen.js] ──► Pseudo x86-64 Assembly (.data / .text)
-  │
-  └──► [runtime/virtualMachine.worker.js] (+ stdin) ──► Program Output (stdout)
+  [React + Monaco UI]  ──POST /api/compile──▶  [Node.js Express Bridge (port 3001)]
+         ▲                                          │
+         │                                          ├──▶ 1. compiler/build/minicc(.exe)
+         │                                          │       ├─ Phase 1: Flex (1_lexer.l)      -> Tokens
+         │                                          │       ├─ Phase 2: Bison (2_parser.y)    -> AST
+         │                                          │       ├─ Phase 3: 3_semantic.c + symtab -> Symbol Table
+         │                                          │       ├─ Phase 4: 4_tac.c               -> Unoptimized TAC
+         │                                          │       ├─ Phase 5: 5_optimizer.c         -> Folded/Pruned TAC
+         │                                          │       └─ Phase 6: 6_codegen.c           -> Pseudo x86-64
+         │                                          │       └─ stdout: 1 structured JSON report
+         │                                          │
+         │                                          └──▶ 2. Native Runner (if Phases 1–3 succeed)
+         │                                                  ├─ C:    gcc  main.c   -> prog (with stdin)
+         │                                                  ├─ C++:  g++  main.cpp -> prog (with stdin)
+         │                                                  └─ Java: javac / java  -> stdout/stderr
+         │
+         └────── GET /api/events (SSE) ◀──── File Watcher on compiler/*.l, *.y, *.c (250ms debounce)
 ```
 
 ---
 
-## How Browser Flex & Bison Runners Work
+## 2. File-by-File Guide (`compiler/`)
 
-### Phase 1: `1_lexer.l` + `engine/lexEngine.js`
-- **`src/compiler/phases/1_lexer.l`** defines Flex macro definitions (`DIGIT`, `LETTER`, `ID`, `INT`, `FLOAT`, `WS`) in the definitions section and ordered pattern-to-token rules inside `%% ... %%` (including `<c,cpp>` / `<java>` start conditions, comments, strings, types, keywords, operators, and punctuation).
-- **`src/compiler/engine/lexEngine.js`** imports `1_lexer.l?raw`, expands `{MACRO}` placeholders, compiles active rules into sticky JavaScript `RegExp` matchers, and runs standard Lex longest-match tokenization (breaking ties by rule order).
+Every file in `compiler/` is short, single-purpose C99 / Flex / Bison so you can explain any phase directly during a viva:
 
-### Phase 2: `2_parser.y` + `engine/yaccEngine.js`
-- **`src/compiler/phases/2_parser.y`** declares `%token` symbols, `%left` / `%right` operator precedence and associativity (lowest to highest), and readable BNF Context-Free Grammar productions inside `%% ... %%`.
-- **`src/compiler/engine/yaccEngine.js`** imports `2_parser.y?raw`, validates `%token` declarations, builds a live operator-precedence table directly from `%left` / `%right` order, extracts active productions and statement terminators (`;` or edited symbol), and constructs the JSON AST.
-
-### Live IDE Editing & Cascading Hot-Reload Flow
-1. Editing and saving (`Ctrl+S`) `src/compiler/phases/1_lexer.l` or `src/compiler/phases/2_parser.y` in your IDE triggers Vite HMR (`import.meta.hot.accept`) inside `lexEngine.js` / `yaccEngine.js`.
-2. The updated specification is immediately re-parsed and cached without a page reload, and `pipeline.js` notifies `App.jsx` via `subscribePipelineUpdates`.
-3. `App.jsx` automatically re-runs all 6 phases and re-executes the active program in the Web Worker:
-   - Changing a regex or keyword in `1_lexer.l` alters the Phase 1 token stream and cascades to Phases 2–6.
-   - Swapping `%left '+' '-'` and `%left '*' '/'` or commenting out a rule in `2_parser.y` immediately reshapes the Phase 2 AST, Phase 4/5 TAC, Phase 6 Assembly, and Console output.
-4. In production (`npm run build`), Vite statically bundles the `?raw` `.l` and `.y` files directly into the JavaScript output so Vercel deployments work 100% client-side with zero network fetches.
+- **`compiler/1_lexer.l`** — Phase 1 (Lexical Analysis): Defines Flex regex macros (`DIGIT`, `LETTER`, `ID`, `INT`, `FLOAT`), strips whitespace/comments/directives, records tokens (`{ id, type, category, value, line, column }`) + lexical errors, and returns Bison token IDs.
+- **`compiler/2_parser.y`** — Phase 2 (Syntax Analysis): Declares `%token` terminals, explicit `%left`/`%right` operator precedence, and Context-Free Grammar productions (`program`, `func_decl`, `var_decl`, `if_stmt`, `while_stmt`, `for_stmt`, `io_stmt`, `expr`) that build the AST.
+- **`compiler/ast.h` & `compiler/ast.c`** — Unified `AstNode` struct (`nodeType`, `name`, `op`, `value`, `dataType`, `left`, `right`, `cond`, `init`, `step`, `body`, `next`) with a recursive JSON serializer and safe string escaping (`print_json_string`).
+- **`compiler/symtab.h` & `compiler/symtab.c`** — Array-based scoped Symbol Table recording identifier `name`, `type`, `kind`, `scope`, `line`, and `sizeBytes`.
+- **`compiler/3_semantic.h` & `compiler/3_semantic.c`** — Phase 3 (Semantic Analysis): Two-pass AST walker (Pass 1 registers functions; Pass 2 verifies variable declarations, scope depth, and duplicate declarations) and emits Semantic Check badges + Symbol Table JSON.
+- **`compiler/4_tac.h` & `compiler/4_tac.c`** — Phase 4 (Intermediate Code Generation): Walks the AST to generate flat Three-Address Code (`{ op, arg1, arg2, result }`) using virtual temporaries (`t0`, `t1`, ...) and branch labels (`L0`, `L1`, ...).
+- **`compiler/5_optimizer.h` & `compiler/5_optimizer.c`** — Phase 5 (Code Optimization): Performs Constant Folding (`10 + 20 * 2 -> 50`), Constant/Copy Propagation, and Dead-Code Elimination, outputting side-by-side `diffRows` and plain-English optimization logs.
+- **`compiler/6_codegen.h` & `compiler/6_codegen.c`** — Phase 6 (Target Code Generation): Lowers optimized TAC into commented pseudo-x86-64 `.data` and `.text` assembly instructions.
+- **`compiler/main.c` & `compiler/Makefile`** — Master C99 driver running Phases 1–6 sequentially into one valid JSON object; `Makefile` compiles `compiler/build/minicc(.exe)`.
 
 ---
 
-## Phases 3–6 & Runtime Files
+## 3. Bridge & Frontend Files
 
-- **`src/compiler/phases/3_semanticAnalyzer.js`** — Two-pass semantic analyzer registering `struct`/`class` definitions and function signatures before validating scopes, implicit type coercions, stdlib calls, and arity.
-- **`src/compiler/phases/4_intermediateCodeGen.js`** — Lowers the validated AST into linear Three-Address Code (TAC) using virtual registers (`t0`, `t1`) and branch labels (`L_...`).
-- **`src/compiler/phases/5_codeOptimizer.js`** — Multi-pass Constant Folding, Copy Propagation, and Dead-Code Elimination producing Before/After diff rows and a transformation log.
-- **`src/compiler/phases/6_targetCodeGen.js`** — Emits commented pseudo-x86-64 assembly divided into `.data` and `.text` sections.
-- **`src/compiler/runtime/virtualMachine.worker.js`** — Sandboxed ES module Web Worker executing optimized TAC with an isolated call stack (supporting recursion, pointers, C++ references, 2D arrays, objects, `stdin`, and stdlib functions) capped at 200,000 steps.
+- **`server/index.js`** — Express server on port `3001` that auto-detects `flex`/`bison`/`gcc`/`g++`/`javac`/`java`, compiles `minicc` on startup and whenever `.l`/`.y`/`.c` files change, pushes `/api/events` SSE notifications, and runs `/api/compile` + `/api/run-native` safely with piped `stdin` and a 5s timeout.
+- **`src/services/compilerApi.js`** — Frontend API client (`compileAndRun`, `runNative`, `subscribeServerEvents`, `PHASE_META`).
+- **`src/data/presets.js`** — `DIALECTS` metadata and 3 starter presets each for C, C++, and Java (`Optimization Showcase`, `Loops & Conditionals`, and `User Input (stdin) Demo`).
+- **`src/App.jsx`** & **`src/components/`** — Minimalist split-pane Monaco editor, `Output` + Phase `1–6` underline tabs, SVG AST tree visualizer, side-by-side TAC optimizer diff, and SSE live-reload hook.
+
+---
+
+## 4. 30-Second Live Viva Demo Script
+
+Run `npm run dev` (starts both the Node bridge and Vite UI together), open the browser on `Hello / Optimization Showcase`, and show these 3 live edits in VS Code (`Ctrl+S` triggers auto-rebuild + instant browser re-run):
+
+1. **Phase 1 Lexer Rule Edit (`compiler/1_lexer.l`):**
+   - Change `"int"` to `"integer"` on the type rule and press `Ctrl+S`.
+   - Browser updates automatically: `int base = ...;` fails cleanly at Phase 1/2 because `int` is now tokenized as `IDENTIFIER` instead of `TYPE`. Restore `"int"` and save.
+2. **Phase 2 Operator Precedence Swap (`compiler/2_parser.y`):**
+   - Swap the order of `%left '+' '-'` and `%left '*' '/' '%'` (putting `* / %` *above* `+ -` so `+` gets higher precedence than `*`) and press `Ctrl+S`.
+   - Inspect **Phase 2 (AST)** and **Phase 5 (Optimizer)**: `10 + 20 * 2` immediately reshapes into `(10 + 20) * 2` and folds to `60` instead of `50`! Restore precedence and save.
+3. **Phase 2 Grammar Rule / Terminator Edit (`compiler/2_parser.y`):**
+   - Comment out the `while_stmt` rule (or change `';'` to `'#'` in `var_decl`) and press `Ctrl+S`.
+   - Running a `while` loop immediately halts at Phase 2 with a structured Bison syntax error highlighting the exact line in Monaco—proving Phases 1 and 2 are genuinely powered by Flex & Bison. Restore and save.

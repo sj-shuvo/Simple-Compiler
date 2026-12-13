@@ -1,13 +1,24 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowUpRight,
-  ChevronDown,
-  ChevronRight,
+  Square,
+  Terminal,
 } from 'lucide-react';
-import { PHASE_META } from '../../compiler/pipeline.js';
+import { PHASE_META } from '../../services/compilerApi.js';
 
-export function DiagnosticCard({ title, errors, phaseNum, showPhaseLink, onSelectTab, onJumpToLine }) {
+export function DiagnosticCard({
+  title,
+  errors,
+  phaseNum,
+  showPhaseLink,
+  onSelectTab,
+  onJumpToLine,
+  onNativeRun,
+  isCompiling,
+}) {
+  const showNativeFallback = onNativeRun && (phaseNum === 2 || phaseNum === 3);
+
   return (
     <div className="rounded-lg border border-rose-500/30 bg-rose-500/5 p-5 space-y-3">
       <div className="flex items-center gap-2 text-sm font-medium text-rose-500 dark:text-rose-400">
@@ -15,30 +26,35 @@ export function DiagnosticCard({ title, errors, phaseNum, showPhaseLink, onSelec
         <span>{title}</span>
       </div>
       <div className="space-y-2.5">
-        {errors.map((err, idx) => (
+        {(errors || []).map((err, idx) => (
           <div
             key={idx}
             className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-rose-500/15 first:border-t-0 first:pt-0"
           >
-            <div className="font-mono text-[13px] text-[var(--text-primary)] leading-relaxed">
-              <span className="text-rose-500 dark:text-rose-400 mr-2.5">
-                Line {err.line}:{err.column}
-              </span>
+            <div className="font-mono text-[13px] text-[var(--text-primary)] leading-relaxed whitespace-pre-wrap">
+              {err.line ? (
+                <span className="text-rose-500 dark:text-rose-400 mr-2.5">
+                  Line {err.line}:{err.column || 1}
+                </span>
+              ) : null}
               <span>{err.message}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => onJumpToLine(err.line, err.column)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-hairline)] cursor-pointer transition-colors"
-            >
-              Jump to line
-              <ArrowUpRight className="w-3 h-3 text-[var(--text-muted)]" />
-            </button>
+            {err.line ? (
+              <button
+                type="button"
+                onClick={() => onJumpToLine(err.line, err.column || 1)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-hairline)] cursor-pointer transition-colors"
+              >
+                Jump to line
+                <ArrowUpRight className="w-3 h-3 text-[var(--text-muted)]" />
+              </button>
+            ) : null}
           </div>
         ))}
       </div>
-      {showPhaseLink && phaseNum && (
-        <div className="pt-1">
+
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+        {showPhaseLink && phaseNum > 0 ? (
           <button
             type="button"
             onClick={() => onSelectTab(phaseNum)}
@@ -46,71 +62,223 @@ export function DiagnosticCard({ title, errors, phaseNum, showPhaseLink, onSelec
           >
             Inspect Phase {phaseNum} details
           </button>
-        </div>
-      )}
+        ) : (
+          <span />
+        )}
+
+        {showNativeFallback && (
+          <button
+            type="button"
+            disabled={isCompiling}
+            onClick={onNativeRun}
+            className="text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline underline-offset-4 cursor-pointer disabled:opacity-50"
+          >
+            Uses advanced syntax outside textbook grammar? Run directly with native GCC/G++/JDK →
+          </button>
+        )}
+      </div>
     </div>
+  );
+}
+
+function InlineTerminalInput({ inputRef, onSendInput }) {
+  const [inputVal, setInputVal] = useState('');
+
+  const submitLine = (rawValue) => {
+    const payload = `${rawValue}\n`;
+    setInputVal('');
+    onSendInput?.(payload);
+  };
+
+  const handleKeyDown = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submitLine(inputVal);
+    }
+  };
+
+  const handlePaste = (e) => {
+    const pasted = e.clipboardData?.getData('text') ?? '';
+    if (!pasted.includes('\n') && !pasted.includes('\r')) {
+      return;
+    }
+    e.preventDefault();
+    const normalized = `${inputVal}${pasted}`.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const payload = normalized.endsWith('\n') ? normalized : `${normalized}\n`;
+    setInputVal('');
+    onSendInput?.(payload);
+  };
+
+  return (
+    <input
+      ref={inputRef}
+      type="text"
+      value={inputVal}
+      onChange={(e) => setInputVal(e.target.value)}
+      onKeyDown={handleKeyDown}
+      onPaste={handlePaste}
+      aria-label="Terminal input"
+      spellCheck={false}
+      autoComplete="off"
+      style={{ width: `${Math.max(12, inputVal.length + 2)}ch` }}
+      className="inline-block max-w-full align-baseline bg-transparent border-0 outline-none p-0 m-0 font-mono text-[13.5px] leading-[1.65] text-emerald-600 dark:text-emerald-400 font-medium caret-emerald-500"
+    />
   );
 }
 
 export default function OutputConsole({
   compileResult,
   vmState,
-  stdinText,
-  onStdinChange,
   onClearOutput,
   onSelectTab,
   onJumpToLine,
+  onNativeRun,
+  onSendInput,
+  onStop,
 }) {
-  const [stdinOpen, setStdinOpen] = useState(() => Boolean(stdinText));
-  const hasCompileErr = compileResult && !compileResult.success;
-  const isRunning = vmState.status === 'compiling' || vmState.status === 'running';
+  const scrollRef = useRef(null);
+  const inputRef = useRef(null);
+
+  const hasBuildErr = Boolean(compileResult?.buildError);
+  const hasCompileErr = Boolean(
+    compileResult &&
+      !compileResult.success &&
+      !hasBuildErr &&
+      vmState.mode !== 'native-only'
+  );
+  const isCompiling = vmState.status === 'compiling';
+  const isLiveRunning = vmState.status === 'running';
+  const chunks = vmState.chunks;
+
+  // Auto-scroll terminal output & auto-focus inline input when running
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [chunks, isLiveRunning, vmState.status]);
+
+  useEffect(() => {
+    if (isLiveRunning) {
+      const frame = requestAnimationFrame(() => {
+        inputRef.current?.focus();
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [isLiveRunning, vmState.sessionId]);
+
+  const handleTerminalClick = () => {
+    if (!isLiveRunning) return;
+    const selectedText = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
+    if (!selectedText) {
+      inputRef.current?.focus();
+    }
+  };
 
   return (
     <div className="flex flex-col h-full">
-      {/* Top bar */}
+      {/* Header Bar */}
       <div className="shrink-0 pb-4 flex items-center justify-between gap-3 border-b border-[var(--border-hairline)]">
         <div className="flex items-center gap-2.5">
           <span className="text-xs font-medium text-[var(--text-secondary)]">
             Program Output
           </span>
+
           {vmState.status === 'success' && (
             <span className="inline-flex items-center gap-1.5 text-xs font-mono text-[var(--text-muted)]">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-              Exited with code {vmState.exitCode ?? 0} · {vmState.durationMs} ms
+              Exited with code {vmState.exitCode ?? 0} · {vmState.durationMs ?? 0} ms
+              {vmState.mode === 'native-only' ? ' (native)' : ''}
             </span>
           )}
-          {isRunning && (
+
+          {(isCompiling || isLiveRunning) && (
             <span className="inline-flex items-center gap-1.5 text-xs font-mono text-[var(--text-muted)]">
               <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-              Running...
+              {isCompiling ? 'Compiling...' : 'Running...'}
             </span>
           )}
+
+          {vmState.status === 'stopped' && (
+            <span className="inline-flex items-center gap-1.5 text-xs font-mono text-[var(--text-muted)]">
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+              {vmState.stopReason || 'Stopped'} · {vmState.durationMs ?? 0} ms
+            </span>
+          )}
+
+          {hasBuildErr && (
+            <span className="inline-flex items-center gap-1.5 text-xs font-mono text-rose-500 dark:text-rose-400">
+              <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+              Flex/Bison Build Error
+            </span>
+          )}
+
           {hasCompileErr && (
             <span className="inline-flex items-center gap-1.5 text-xs font-mono text-rose-500 dark:text-rose-400">
               <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
               Failed at Phase {compileResult.failedPhase}
             </span>
           )}
-          {vmState.status === 'error' && !hasCompileErr && (
+
+          {vmState.status === 'error' && !hasCompileErr && !hasBuildErr && (
             <span className="inline-flex items-center gap-1.5 text-xs font-mono text-rose-500 dark:text-rose-400">
               <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-              Runtime Error
+              {vmState.compileError ? 'Compilation Error' : `Exited (${vmState.exitCode ?? 1})`}
             </span>
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onClearOutput}
-          className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-        >
-          Clear
-        </button>
+        <div className="flex items-center gap-2">
+          {isLiveRunning && onStop && (
+            <button
+              type="button"
+              onClick={onStop}
+              title="Stop running program"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 dark:text-rose-400 border border-rose-500/30 transition-colors cursor-pointer"
+            >
+              <Square className="w-3 h-3 fill-current" />
+              <span>Stop</span>
+            </button>
+          )}
+
+          {onNativeRun && (
+            <button
+              type="button"
+              disabled={isCompiling}
+              onClick={onNativeRun}
+              title="Compile & execute directly using native GCC/G++/JDK"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-hairline)] disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              <Terminal className="w-3 h-3" />
+              <span>Native Run</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onClearOutput}
+            className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer px-1.5 py-1"
+          >
+            Clear
+          </button>
+        </div>
       </div>
 
-      {/* Main Output Canvas */}
-      <div className="flex-1 min-h-0 overflow-auto py-5">
-        {hasCompileErr ? (
+      {/* Full-Height Interactive Terminal Canvas */}
+      <div
+        ref={scrollRef}
+        onClick={handleTerminalClick}
+        className={`flex-1 min-h-0 overflow-auto py-5 ${isLiveRunning ? 'cursor-text' : ''}`}
+      >
+        {hasBuildErr ? (
+          <DiagnosticCard
+            title="Flex / Bison Build Error (compiler/1_lexer.l or 2_parser.y)"
+            errors={[{ line: 0, column: 0, message: compileResult.buildError }]}
+            phaseNum={0}
+            showPhaseLink={false}
+            onSelectTab={onSelectTab}
+            onJumpToLine={onJumpToLine}
+          />
+        ) : hasCompileErr ? (
           <DiagnosticCard
             title={`Phase ${compileResult.failedPhase} (${
               PHASE_META.find((p) => p.id === compileResult.failedPhase)?.name || 'Compiler'
@@ -120,13 +288,45 @@ export default function OutputConsole({
             showPhaseLink={true}
             onSelectTab={onSelectTab}
             onJumpToLine={onJumpToLine}
+            onNativeRun={onNativeRun}
+            isCompiling={isCompiling}
+          />
+        ) : vmState.compileError ? (
+          <DiagnosticCard
+            title="Native Compilation Error"
+            errors={[{ line: 0, column: 0, message: vmState.compileError }]}
+            phaseNum={0}
+            showPhaseLink={false}
+            onSelectTab={onSelectTab}
+            onJumpToLine={onJumpToLine}
           />
         ) : (
           <div className="space-y-4">
-            {vmState.stdout ? (
-              <pre className="font-mono text-[13.5px] leading-[1.65] text-[var(--text-primary)] whitespace-pre-wrap break-words">
-                {vmState.stdout}
-              </pre>
+            {chunks.length > 0 || isLiveRunning ? (
+              <div className="font-mono text-[13.5px] leading-[1.65] whitespace-pre-wrap break-words">
+                {chunks.map((chunk, idx) => (
+                  <span
+                    key={idx}
+                    className={
+                      chunk.kind === 'stdin'
+                        ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                        : chunk.kind === 'stderr'
+                          ? 'text-rose-500 dark:text-rose-400'
+                          : 'text-[var(--text-primary)]'
+                    }
+                  >
+                    {chunk.text}
+                  </span>
+                ))}
+
+                {isLiveRunning && (
+                  <InlineTerminalInput
+                    key={vmState.sessionId || 'live'}
+                    inputRef={inputRef}
+                    onSendInput={onSendInput}
+                  />
+                )}
+              </div>
             ) : !vmState.error ? (
               <p className="font-mono text-[13px] text-[var(--text-muted)]">
                 Press Run or{' '}
@@ -138,45 +338,11 @@ export default function OutputConsole({
             ) : null}
 
             {vmState.error && (
-              <div className="rounded-lg border border-rose-500/30 bg-rose-500/5 p-4 font-mono text-[13px] text-rose-500 dark:text-rose-400">
+              <div className="rounded-lg border border-rose-500/30 bg-rose-500/5 p-4 font-mono text-[13px] text-rose-500 dark:text-rose-400 whitespace-pre-wrap">
                 {vmState.error}
               </div>
             )}
           </div>
-        )}
-      </div>
-
-      {/* Collapsible Standard Input (stdin) */}
-      <div className="shrink-0 pt-3 border-t border-[var(--border-hairline)]">
-        <button
-          type="button"
-          onClick={() => setStdinOpen((o) => !o)}
-          className="w-full flex items-center justify-between py-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-        >
-          <span className="inline-flex items-center gap-1.5">
-            {stdinOpen ? (
-              <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-            ) : (
-              <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-            )}
-            Standard Input (optional)
-          </span>
-          {stdinText.trim() && !stdinOpen && (
-            <span className="font-mono text-[11px] text-[var(--text-muted)] truncate max-w-[200px]">
-              {stdinText.trim()}
-            </span>
-          )}
-        </button>
-
-        {stdinOpen && (
-          <textarea
-            value={stdinText}
-            onChange={(e) => onStdinChange(e.target.value)}
-            rows={3}
-            placeholder="Enter values for scanf, cin, or Scanner separated by spaces or newlines..."
-            spellCheck={false}
-            className="mt-2.5 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-[13px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)] resize-y"
-          />
         )}
       </div>
     </div>

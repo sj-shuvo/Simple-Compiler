@@ -1,6 +1,6 @@
 import React from 'react';
 import { Play, Sun, Moon, ChevronDown, Loader2, RotateCcw } from 'lucide-react';
-import { DIALECTS, PRESETS } from '../../compiler/languages/dialects.js';
+import { DIALECTS, PRESETS } from '../../data/presets.js';
 
 export default function Navbar({
   dialect,

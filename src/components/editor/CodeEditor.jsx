@@ -1,6 +1,7 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Editor from '@monaco-editor/react';
-import { DIALECTS } from '../../compiler/languages/dialects.js';
+import { Check, ClipboardPaste, Copy } from 'lucide-react';
+import { DIALECTS } from '../../data/presets.js';
 
 export default function CodeEditor({
   code,
@@ -14,6 +15,8 @@ export default function CodeEditor({
   const editorRef = useRef(null);
   const monacoRef = useRef(null);
   const decorationsRef = useRef([]);
+  const [copied, setCopied] = useState(false);
+  const [pasteNotice, setPasteNotice] = useState(null);
 
   const dialectMeta = DIALECTS[dialect] || DIALECTS.c;
 
@@ -80,6 +83,62 @@ export default function CodeEditor({
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
       if (onRunShortcut) onRunShortcut();
     });
+
+    editor.addAction({
+      id: 'chronos-clipboard-paste',
+      label: 'Paste',
+      contextMenuGroupId: '9_cutcopypaste',
+      contextMenuOrder: 3,
+      run: async (ed) => {
+        try {
+          const text = await navigator.clipboard.readText();
+          if (text) {
+            const selection = ed.getSelection();
+            if (selection) {
+              ed.executeEdits('chronos-paste', [
+                { range: selection, text, forceMoveMarkers: true },
+              ]);
+            }
+          }
+        } catch {
+          setPasteNotice('Clipboard access blocked — use Ctrl+V');
+          setTimeout(() => setPasteNotice(null), 2600);
+        }
+      },
+    });
+  };
+
+  const handleCopyClick = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setPasteNotice('Copy blocked by browser');
+      setTimeout(() => setPasteNotice(null), 2400);
+    }
+  };
+
+  const handlePasteClick = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text) return;
+      const editor = editorRef.current;
+      if (editor) {
+        const selection = editor.getSelection();
+        if (selection) {
+          editor.executeEdits('chronos-paste-btn', [
+            { range: selection, text, forceMoveMarkers: true },
+          ]);
+          editor.focus();
+          return;
+        }
+      }
+      onChange(text);
+    } catch {
+      setPasteNotice('Clipboard access blocked — use Ctrl+V');
+      setTimeout(() => setPasteNotice(null), 2600);
+    }
   };
 
   // Sync error squiggles into Monaco
@@ -156,9 +215,46 @@ export default function CodeEditor({
         <span className="font-mono text-xs font-medium text-[var(--text-secondary)]">
           {dialectMeta.fileName}
         </span>
-        <span className="font-mono text-[11px] text-[var(--text-muted)]">
-          {lineCount} {lineCount === 1 ? 'line' : 'lines'}
-        </span>
+
+        <div className="flex items-center gap-3">
+          {pasteNotice && (
+            <span className="text-[11px] text-amber-500 dark:text-amber-400">
+              {pasteNotice}
+            </span>
+          )}
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={handleCopyClick}
+              title="Copy code"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+            >
+              {copied ? (
+                <>
+                  <Check className="w-3 h-3 text-emerald-500" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3 h-3" />
+                  <span>Copy</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={handlePasteClick}
+              title="Paste from clipboard"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+            >
+              <ClipboardPaste className="w-3 h-3" />
+              <span>Paste</span>
+            </button>
+          </div>
+          <span className="font-mono text-[11px] text-[var(--text-muted)]">
+            {lineCount} {lineCount === 1 ? 'line' : 'lines'}
+          </span>
+        </div>
       </div>
 
       {/* Distraction-free Monaco Canvas */}
@@ -172,6 +268,7 @@ export default function CodeEditor({
           onMount={handleMount}
           onChange={(val) => onChange(val ?? '')}
           options={{
+            contextmenu: true,
             fontFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, monospace',
             fontSize: 13.5,
             lineHeight: 22.5,

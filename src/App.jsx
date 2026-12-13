@@ -1,10 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { PRESETS } from './compiler/languages/dialects.js';
+import { PRESETS } from './data/presets.js';
 import {
   PHASE_META,
-  runCompilerPipeline,
-  subscribePipelineUpdates,
-} from './compiler/pipeline.js';
+  compileAndRun,
+  runNative,
+  sendSessionInput,
+  stopSession,
+  subscribeServerEvents,
+  subscribeSessionStream,
+} from './services/compilerApi.js';
 import Navbar from './components/layout/Navbar.jsx';
 import StepperFooter from './components/layout/StepperFooter.jsx';
 import CodeEditor from './components/editor/CodeEditor.jsx';
@@ -27,26 +31,40 @@ const TABS = [
   { id: 6, label: '6. Assembly' },
 ];
 
+function appendChunk(chunks, kind, text) {
+  if (!text) return chunks;
+  if (chunks.length > 0 && chunks[chunks.length - 1].kind === kind) {
+    const updated = chunks.slice();
+    updated[updated.length - 1] = {
+      kind,
+      text: updated[updated.length - 1].text + text,
+    };
+    return updated;
+  }
+  return [...chunks, { kind, text }];
+}
+
 export default function App() {
   const [dialect, setDialect] = useState('c');
   const [presetId, setPresetId] = useState(PRESETS.c[0].id);
   const [code, setCode] = useState(PRESETS.c[0].code);
-  const [stdinText, setStdinText] = useState(PRESETS.c[0].defaultStdin);
   const [theme, setTheme] = useState('dark');
 
-  const [compileResult, setCompileResult] = useState(() =>
-    runCompilerPipeline(PRESETS.c[0].code, 'c')
-  );
+  const [compileResult, setCompileResult] = useState(null);
+  const [serverBuildError, setServerBuildError] = useState(null);
   const [activeTab, setActiveTab] = useState('output');
   const [highlightedToken, setHighlightedToken] = useState(null);
 
   const [vmState, setVmState] = useState({
-    status: 'idle', // idle | compiling | running | success | error | compile-error
-    stdout: '',
+    status: 'idle', // idle | compiling | running | success | stopped | error | compile-error
+    sessionId: null,
+    chunks: [],
+    compileError: null,
     error: null,
-    steps: 0,
     durationMs: null,
     exitCode: 0,
+    stopReason: null,
+    mode: 'pipeline', // pipeline | native-only
   });
 
   const [hasUnreadOutput, setHasUnreadOutput] = useState(false);
@@ -54,14 +72,27 @@ export default function App() {
   const [leftWidthPct, setLeftWidthPct] = useState(46);
 
   const workbenchRef = useRef(null);
-  const workerRef = useRef(null);
-  const timeoutRef = useRef(null);
   const toastTimerRef = useRef(null);
+  const reqIdRef = useRef(0);
+  const activeSessionIdRef = useRef(null);
+  const streamUnsubRef = useRef(null);
   const activeTabRef = useRef(activeTab);
+  const latestStateRef = useRef({ code, dialect });
 
   useEffect(() => {
     activeTabRef.current = activeTab;
   }, [activeTab]);
+
+  useEffect(() => {
+    latestStateRef.current = { code, dialect };
+  }, [code, dialect]);
+
+  const closeActiveStream = useCallback(() => {
+    if (streamUnsubRef.current) {
+      streamUnsubRef.current();
+      streamUnsubRef.current = null;
+    }
+  }, []);
 
   const handleSelectTab = useCallback((nextTab) => {
     setActiveTab(nextTab);
@@ -80,23 +111,16 @@ export default function App() {
     }
   }, [theme]);
 
-  const terminateWorker = useCallback(() => {
-    if (timeoutRef.current) {
-      clearTimeout(timeoutRef.current);
-      timeoutRef.current = null;
-    }
-    if (workerRef.current) {
-      workerRef.current.terminate();
-      workerRef.current = null;
-    }
-  }, []);
-
   useEffect(() => {
     return () => {
-      terminateWorker();
+      closeActiveStream();
+      if (activeSessionIdRef.current) {
+        stopSession(activeSessionIdRef.current).catch(() => {});
+        activeSessionIdRef.current = null;
+      }
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
-  }, [terminateWorker]);
+  }, [closeActiveStream]);
 
   const showOutputToast = useCallback((durationMs) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -104,123 +128,300 @@ export default function App() {
     toastTimerRef.current = setTimeout(() => setRunToast(null), 4500);
   }, []);
 
-  const executeInWorker = useCallback(
-    (instructions, inputStr) => {
-      terminateWorker();
+  const attachSessionStream = useCallback(
+    (sessionId, reqId, mode, { showToast = true } = {}) => {
+      closeActiveStream();
+      activeSessionIdRef.current = sessionId;
+
       setVmState({
         status: 'running',
-        stdout: '',
+        sessionId,
+        chunks: [],
+        compileError: null,
         error: null,
-        steps: 0,
         durationMs: null,
         exitCode: 0,
+        stopReason: null,
+        mode,
       });
 
-      const worker = new Worker(
-        new URL('./compiler/runtime/virtualMachine.worker.js', import.meta.url),
-        { type: 'module' }
-      );
-      workerRef.current = worker;
-
-      timeoutRef.current = setTimeout(() => {
-        if (workerRef.current === worker) {
-          worker.terminate();
-          workerRef.current = null;
-          setVmState({
-            status: 'error',
-            stdout: '',
-            error:
-              'Execution halted: exceeded 3-second timeout limit (possible infinite loop).',
-            steps: 0,
-            durationMs: 3000,
-            exitCode: 1,
-          });
-          if (activeTabRef.current !== 'output') setHasUnreadOutput(true);
-        }
-      }, 3000);
-
-      worker.onmessage = (event) => {
-        if (timeoutRef.current) {
-          clearTimeout(timeoutRef.current);
-          timeoutRef.current = null;
-        }
-        const msg = event.data || {};
-        if (msg.status === 'success') {
-          setVmState({
-            status: 'success',
-            stdout: msg.stdout || '',
-            error: null,
-            steps: msg.steps || 0,
-            durationMs: msg.durationMs ?? 0,
-            exitCode: msg.exitCode ?? 0,
-          });
-          if (activeTabRef.current !== 'output') {
-            setHasUnreadOutput(true);
-            showOutputToast(msg.durationMs ?? 0);
+      streamUnsubRef.current = subscribeSessionStream(sessionId, {
+        onStdout: (text) => {
+          if (reqId !== reqIdRef.current) return;
+          setVmState((prev) => ({
+            ...prev,
+            chunks: appendChunk(prev.chunks, 'stdout', text),
+          }));
+        },
+        onStderr: (text) => {
+          if (reqId !== reqIdRef.current) return;
+          setVmState((prev) => ({
+            ...prev,
+            chunks: appendChunk(prev.chunks, 'stderr', text),
+          }));
+        },
+        onExit: ({ exitCode = 0, durationMs = 0, reason = null }) => {
+          if (reqId !== reqIdRef.current) return;
+          if (activeSessionIdRef.current === sessionId) {
+            activeSessionIdRef.current = null;
           }
-        } else {
-          setVmState({
+          closeActiveStream();
+
+          const nextStatus =
+            reason === 'Stopped by user'
+              ? 'stopped'
+              : exitCode === 0 && !reason
+                ? 'success'
+                : 'error';
+
+          setVmState((prev) => ({
+            ...prev,
+            status: nextStatus,
+            sessionId: null,
+            durationMs,
+            exitCode,
+            stopReason: reason,
+          }));
+
+          if (showToast && activeTabRef.current !== 'output') {
+            setHasUnreadOutput(true);
+            if (nextStatus === 'success') {
+              showOutputToast(durationMs);
+            }
+          }
+        },
+        onError: (err) => {
+          if (reqId !== reqIdRef.current) return;
+          if (activeSessionIdRef.current === sessionId) {
+            activeSessionIdRef.current = null;
+          }
+          closeActiveStream();
+          setVmState((prev) => ({
+            ...prev,
             status: 'error',
-            stdout: msg.stdout || '',
-            error: msg.error || 'Runtime error.',
-            steps: msg.steps || 0,
-            durationMs: msg.durationMs ?? 0,
+            sessionId: null,
+            error: err?.message || 'Terminal stream closed.',
             exitCode: 1,
+          }));
+        },
+      });
+    },
+    [closeActiveStream, showOutputToast]
+  );
+
+  const executeCompileAndRun = useCallback(
+    async (targetCode, targetDialect, { showToast = true } = {}) => {
+      const reqId = ++reqIdRef.current;
+      const prevSession = activeSessionIdRef.current;
+      activeSessionIdRef.current = null;
+      closeActiveStream();
+      setRunToast(null);
+
+      setVmState({
+        status: 'compiling',
+        sessionId: null,
+        chunks: [],
+        compileError: null,
+        error: null,
+        durationMs: null,
+        exitCode: 0,
+        stopReason: null,
+        mode: 'pipeline',
+      });
+
+      try {
+        const result = await compileAndRun(targetCode, targetDialect, prevSession);
+        if (reqId !== reqIdRef.current) return;
+
+        setServerBuildError(result.buildError || null);
+        setCompileResult(result);
+
+        if (result.buildError) {
+          setVmState({
+            status: 'compile-error',
+            sessionId: null,
+            chunks: [],
+            compileError: null,
+            error: result.buildError,
+            durationMs: null,
+            exitCode: 1,
+            stopReason: null,
+            mode: 'pipeline',
           });
           if (activeTabRef.current !== 'output') setHasUnreadOutput(true);
+          return;
         }
-        worker.terminate();
-        if (workerRef.current === worker) workerRef.current = null;
-      };
 
-      worker.onerror = (err) => {
-        if (timeoutRef.current) {
-          clearTimeout(timeoutRef.current);
-          timeoutRef.current = null;
+        if (!result.success) {
+          setVmState({
+            status: 'compile-error',
+            sessionId: null,
+            chunks: [],
+            compileError: null,
+            error: result.errors?.[0]
+              ? `Phase ${result.failedPhase} Error (L${result.errors[0].line}:${result.errors[0].column}): ${result.errors[0].message}`
+              : `Compilation failed at Phase ${result.failedPhase}.`,
+            durationMs: null,
+            exitCode: 1,
+            stopReason: null,
+            mode: 'pipeline',
+          });
+          if (activeTabRef.current !== 'output') setHasUnreadOutput(true);
+          return;
         }
+
+        if (result.compileError || !result.sessionId) {
+          setVmState({
+            status: 'error',
+            sessionId: null,
+            chunks: [],
+            compileError: result.compileError || 'Failed to start interactive session.',
+            error: null,
+            durationMs: null,
+            exitCode: 1,
+            stopReason: null,
+            mode: 'pipeline',
+          });
+          if (activeTabRef.current !== 'output') setHasUnreadOutput(true);
+          return;
+        }
+
+        attachSessionStream(result.sessionId, reqId, 'pipeline', { showToast });
+      } catch (err) {
+        if (reqId !== reqIdRef.current) return;
         setVmState({
           status: 'error',
-          stdout: '',
-          error: err?.message || 'Web Worker crashed unexpectedly.',
-          steps: 0,
-          durationMs: 0,
+          sessionId: null,
+          chunks: [],
+          compileError: null,
+          error:
+            err?.message ||
+            'Cannot reach compiler backend (ensure node server/index.js is running on port 3001).',
+          durationMs: null,
           exitCode: 1,
+          stopReason: null,
+          mode: 'pipeline',
         });
-        worker.terminate();
-        if (workerRef.current === worker) workerRef.current = null;
-      };
-
-      worker.postMessage({ instructions, stdinText: inputStr });
+      }
     },
-    [terminateWorker, showOutputToast]
+    [closeActiveStream, attachSessionStream]
   );
 
   const handleRun = useCallback(() => {
+    executeCompileAndRun(code, dialect, { showToast: true });
+  }, [code, dialect, executeCompileAndRun]);
+
+  const handleNativeRun = useCallback(async () => {
+    const reqId = ++reqIdRef.current;
+    const prevSession = activeSessionIdRef.current;
+    activeSessionIdRef.current = null;
+    closeActiveStream();
     setRunToast(null);
-    setVmState((prev) => ({ ...prev, status: 'compiling', error: null }));
+    setActiveTab('output');
+    setHasUnreadOutput(false);
 
-    const result = runCompilerPipeline(code, dialect);
-    setCompileResult(result);
+    setVmState({
+      status: 'compiling',
+      sessionId: null,
+      chunks: [],
+      compileError: null,
+      error: null,
+      durationMs: null,
+      exitCode: 0,
+      stopReason: null,
+      mode: 'native-only',
+    });
 
-    if (!result.success) {
+    try {
+      const res = await runNative(code, dialect, prevSession);
+      if (reqId !== reqIdRef.current) return;
+
+      if (res.compileError || !res.sessionId) {
+        setVmState({
+          status: 'error',
+          sessionId: null,
+          chunks: [],
+          compileError: res.compileError || 'Native compilation failed.',
+          error: null,
+          durationMs: null,
+          exitCode: 1,
+          stopReason: null,
+          mode: 'native-only',
+        });
+        return;
+      }
+
+      attachSessionStream(res.sessionId, reqId, 'native-only', { showToast: false });
+    } catch (err) {
+      if (reqId !== reqIdRef.current) return;
       setVmState({
-        status: 'compile-error',
-        stdout: '',
-        error: result.errors?.[0]
-          ? `Phase ${result.failedPhase} Error (L${result.errors[0].line}:${result.errors[0].column}): ${result.errors[0].message}`
-          : `Compilation failed at Phase ${result.failedPhase}.`,
-        steps: 0,
+        status: 'error',
+        sessionId: null,
+        chunks: [],
+        compileError: null,
+        error: err?.message || 'Native runner request failed.',
         durationMs: null,
         exitCode: 1,
+        stopReason: null,
+        mode: 'native-only',
       });
-      if (activeTabRef.current !== 'output') setHasUnreadOutput(true);
-      return;
     }
+  }, [code, dialect, closeActiveStream, attachSessionStream]);
 
-    const optimizedInstructions =
-      result.phases?.[5]?.data?.optimizedInstructions || [];
-    executeInWorker(optimizedInstructions, stdinText);
-  }, [code, dialect, stdinText, executeInWorker]);
+  const handleSendInput = useCallback((data) => {
+    const sessionId = activeSessionIdRef.current;
+    if (!sessionId || !data) return;
+    setVmState((prev) => ({
+      ...prev,
+      chunks: appendChunk(prev.chunks, 'stdin', data),
+    }));
+    sendSessionInput(sessionId, data).catch(() => {});
+  }, []);
+
+  const handleStop = useCallback(() => {
+    const sessionId = activeSessionIdRef.current;
+    if (!sessionId) return;
+    stopSession(sessionId).catch(() => {});
+  }, []);
+
+  // Initial compile + run on startup (only update state asynchronously after fetch settles)
+  useEffect(() => {
+    let cancelled = false;
+    const reqId = ++reqIdRef.current;
+
+    compileAndRun(PRESETS.c[0].code, 'c', null)
+      .then((result) => {
+        if (cancelled || reqId !== reqIdRef.current) return;
+        setServerBuildError(result.buildError || null);
+        setCompileResult(result);
+
+        if (!result.success) {
+          setVmState({
+            status: 'compile-error',
+            sessionId: null,
+            chunks: [],
+            compileError: null,
+            error: result.errors?.[0]?.message || 'Compilation failed.',
+            durationMs: null,
+            exitCode: 1,
+            stopReason: null,
+            mode: 'pipeline',
+          });
+          return;
+        }
+
+        if (result.sessionId) {
+          attachSessionStream(result.sessionId, reqId, 'pipeline', { showToast: false });
+        }
+      })
+      .catch(() => {
+        // ignore initial offline backend if Vite booted slightly ahead of server
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [attachSessionStream]);
 
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -233,51 +434,63 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleRun]);
 
-  // Real-time HMR auto-recompile when 1_lexer.l or 2_parser.y is saved in the IDE
+  // Real-time SSE auto-recompile when compiler/1_lexer.l, 2_parser.y, or .c files are saved
   useEffect(() => {
-    return subscribePipelineUpdates(() => {
-      handleRun();
+    return subscribeServerEvents((evt) => {
+      if (evt.type === 'connected') {
+        if (evt.buildError) {
+          setServerBuildError(evt.buildError);
+        }
+        return;
+      }
+
+      if (evt.type === 'rebuilt') {
+        if (evt.success) {
+          setServerBuildError(null);
+          const { code: c, dialect: d } = latestStateRef.current;
+          executeCompileAndRun(c, d, { showToast: true });
+        } else {
+          setServerBuildError(evt.buildError || 'Compiler rebuild failed.');
+          setCompileResult((prev) => ({
+            ...(prev || {}),
+            success: false,
+            failedPhase: 0,
+            buildError: evt.buildError || 'Compiler rebuild failed.',
+            errors: [
+              {
+                phase: 0,
+                line: 0,
+                column: 0,
+                message: evt.buildError || 'Compiler rebuild failed.',
+              },
+            ],
+          }));
+          setVmState((prev) => ({
+            ...prev,
+            status: 'compile-error',
+            error: evt.buildError || 'Compiler rebuild failed.',
+          }));
+        }
+      }
     });
-  }, [handleRun]);
+  }, [executeCompileAndRun]);
 
   const handleDialectChange = (nextDialect) => {
-    terminateWorker();
     const firstPreset = PRESETS[nextDialect][0];
     setDialect(nextDialect);
     setPresetId(firstPreset.id);
     setCode(firstPreset.code);
-    setStdinText(firstPreset.defaultStdin);
-    setRunToast(null);
     setHasUnreadOutput(false);
-    setVmState({
-      status: 'idle',
-      stdout: '',
-      error: null,
-      steps: 0,
-      durationMs: null,
-      exitCode: 0,
-    });
-    setCompileResult(runCompilerPipeline(firstPreset.code, nextDialect));
+    executeCompileAndRun(firstPreset.code, nextDialect, { showToast: false });
   };
 
   const handlePresetChange = (nextPresetId) => {
-    terminateWorker();
     const preset = PRESETS[dialect]?.find((p) => p.id === nextPresetId);
     if (!preset) return;
     setPresetId(preset.id);
     setCode(preset.code);
-    setStdinText(preset.defaultStdin);
-    setRunToast(null);
     setHasUnreadOutput(false);
-    setVmState({
-      status: 'idle',
-      stdout: '',
-      error: null,
-      steps: 0,
-      durationMs: null,
-      exitCode: 0,
-    });
-    setCompileResult(runCompilerPipeline(preset.code, dialect));
+    executeCompileAndRun(preset.code, dialect, { showToast: false });
   };
 
   const handleTokenClick = (tok) => {
@@ -325,7 +538,7 @@ export default function App() {
 
   const activeTiming =
     activeTab === 'output'
-      ? compileResult
+      ? compileResult?.totalDurationMs != null
         ? `${compileResult.totalDurationMs} ms`
         : ''
       : compileResult?.phases?.[activeTab]
@@ -335,13 +548,18 @@ export default function App() {
   let consoleLabel = 'Console: Ready';
   let consoleDot = 'bg-[var(--text-muted)]/50';
   if (vmState.status === 'compiling' || vmState.status === 'running') {
-    consoleLabel = 'Console: Running';
+    consoleLabel = vmState.status === 'compiling' ? 'Console: Compiling' : 'Console: Running';
     consoleDot = 'bg-amber-400 animate-pulse';
   } else if (vmState.status === 'success') {
-    consoleLabel = `Console: Exited (${vmState.durationMs} ms)`;
+    consoleLabel = `Console: Exited (${vmState.durationMs ?? 0} ms)`;
     consoleDot = hasUnreadOutput ? 'bg-emerald-500 animate-pulse' : 'bg-emerald-500';
+  } else if (vmState.status === 'stopped') {
+    consoleLabel = 'Console: Stopped';
+    consoleDot = 'bg-amber-500';
   } else if (vmState.status === 'compile-error') {
-    consoleLabel = `Console: Phase ${compileResult?.failedPhase} Error`;
+    consoleLabel = serverBuildError
+      ? 'Console: Build Error'
+      : `Console: Phase ${compileResult?.failedPhase} Error`;
     consoleDot = 'bg-rose-500';
   } else if (vmState.status === 'error') {
     consoleLabel = 'Console: Runtime Error';
@@ -354,26 +572,42 @@ export default function App() {
         <OutputConsole
           compileResult={compileResult}
           vmState={vmState}
-          stdinText={stdinText}
-          onStdinChange={setStdinText}
           onClearOutput={() =>
             setVmState((prev) => ({
               ...prev,
-              stdout: '',
+              chunks: [],
+              compileError: null,
               error: null,
-              status: 'idle',
-              steps: 0,
-              durationMs: null,
+              status: prev.status === 'running' ? 'running' : 'idle',
+              durationMs: prev.status === 'running' ? prev.durationMs : null,
             }))
           }
           onSelectTab={handleSelectTab}
           onJumpToLine={handleJumpToLine}
+          onNativeRun={handleNativeRun}
+          onSendInput={handleSendInput}
+          onStop={handleStop}
         />
       );
     }
 
     const phaseRes = compileResult?.phases?.[activeTab];
     const phaseMeta = PHASE_META.find((p) => p.id === activeTab);
+
+    if (serverBuildError) {
+      return (
+        <div className="h-full overflow-auto">
+          <DiagnosticCard
+            title="Flex / Bison Build Error (compiler/1_lexer.l or 2_parser.y)"
+            errors={[{ line: 0, column: 0, message: serverBuildError }]}
+            phaseNum={0}
+            showPhaseLink={false}
+            onSelectTab={handleSelectTab}
+            onJumpToLine={handleJumpToLine}
+          />
+        </div>
+      );
+    }
 
     if (!compileResult || !phaseRes) {
       return (
@@ -409,6 +643,8 @@ export default function App() {
             showPhaseLink={false}
             onSelectTab={handleSelectTab}
             onJumpToLine={handleJumpToLine}
+            onNativeRun={handleNativeRun}
+            isCompiling={vmState.status === 'compiling'}
           />
         </div>
       );
@@ -466,7 +702,7 @@ export default function App() {
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onRun={handleRun}
-        isRunning={vmState.status === 'compiling' || vmState.status === 'running'}
+        isRunning={vmState.status === 'compiling'}
       />
 
       {/* Mobile Preset Switcher */}
@@ -487,6 +723,22 @@ export default function App() {
           ))}
         </select>
       </div>
+
+      {/* Live Auto-Rebuild Error Banner (when 1_lexer.l / 2_parser.y save fails) */}
+      {serverBuildError && (
+        <div className="shrink-0 px-5 py-2 bg-rose-500/10 border-b border-rose-500/30 text-xs font-mono text-rose-500 dark:text-rose-400 flex items-center justify-between gap-4">
+          <span className="truncate">
+            Flex/Bison Auto-Rebuild Failed: {serverBuildError}
+          </span>
+          <button
+            type="button"
+            onClick={() => handleSelectTab('output')}
+            className="shrink-0 underline underline-offset-4 cursor-pointer"
+          >
+            View details
+          </button>
+        </div>
+      )}
 
       {/* 2-Column Split Workspace */}
       <main
