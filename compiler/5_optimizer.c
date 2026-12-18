@@ -94,7 +94,9 @@ void run_optimizer(void) {
 
             /* Substitute known constants / copies into arg1 & arg2 */
             if (strcmp(ins->op, "ASSIGN") == 0 || strcmp(ins->op, "BINOP") == 0 ||
-                strcmp(ins->op, "RET") == 0 || strcmp(ins->op, "PARAM") == 0 || strcmp(ins->op, "PRINTF") == 0) {
+                strcmp(ins->op, "RET") == 0 || strcmp(ins->op, "PARAM") == 0 ||
+                strcmp(ins->op, "PRINTF") == 0 || strcmp(ins->op, "PRINT") == 0 ||
+                strcmp(ins->op, "PRINTLN") == 0) {
                 const char *s1 = (strcmp(ins->op, "PRINTF") != 0) ? lookup_prop(env, envN, ins->arg1) : NULL;
                 const char *s2 = lookup_prop(env, envN, ins->arg2);
                 if (s1 || s2) {

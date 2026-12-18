@@ -29,7 +29,9 @@ typedef struct {
 
 void symtab_reset(void);
 int symtab_sizeBytes_for(const char *type, int isArray, int arrayLen);
+Symbol *symtab_find_in_scope(const char *name, const char *scope);
 int symtab_exists_in_scope(const char *name, const char *scope);
+Symbol *symtab_find(const char *name, const char *fnScope);
 int symtab_lookup(const char *name, const char *fnScope);
 void symtab_add(const char *name, const char *type, const char *kind, const char *scope, int line, int sizeBytes, int isArray);
 void symtab_add_func(const char *name, const char *retType, int paramCount);

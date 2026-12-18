@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowUpRight,
+  Lightbulb,
   Square,
   Terminal,
 } from 'lucide-react';
@@ -18,39 +19,73 @@ export function DiagnosticCard({
   isCompiling,
 }) {
   const showNativeFallback = onNativeRun && (phaseNum === 2 || phaseNum === 3);
+  const sortedErrors = [...(errors || [])].sort(
+    (a, b) => (a.line || 0) - (b.line || 0) || (a.column || 0) - (b.column || 0)
+  );
 
   return (
-    <div className="rounded-lg border border-rose-500/30 bg-rose-500/5 p-5 space-y-3">
-      <div className="flex items-center gap-2 text-sm font-medium text-rose-500 dark:text-rose-400">
-        <AlertCircle className="w-4 h-4 shrink-0" />
-        <span>{title}</span>
+    <div className="chronos-diagnostic-card rounded-lg border border-rose-500/35 bg-rose-500/8 p-5 space-y-3.5">
+      <div className="flex items-center justify-between gap-2 text-sm font-medium text-rose-700 dark:text-rose-400">
+        <div className="flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{title}</span>
+        </div>
+        {sortedErrors.length > 1 && (
+          <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-rose-500/10 border border-rose-500/20">
+            {sortedErrors.length} errors
+          </span>
+        )}
       </div>
-      <div className="space-y-2.5">
-        {(errors || []).map((err, idx) => (
-          <div
-            key={idx}
-            className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-rose-500/15 first:border-t-0 first:pt-0"
-          >
-            <div className="font-mono text-[13px] text-[var(--text-primary)] leading-relaxed whitespace-pre-wrap">
-              {err.line ? (
-                <span className="text-rose-500 dark:text-rose-400 mr-2.5">
-                  Line {err.line}:{err.column || 1}
-                </span>
+
+      <div className="space-y-3">
+        {sortedErrors.map((err, idx) => {
+          const pId = err.phase ?? phaseNum;
+          const pLabel = PHASE_META.find((p) => p.id === pId)?.shortLabel;
+          return (
+            <div
+              key={idx}
+              className="pt-3 border-t border-rose-500/15 first:border-t-0 first:pt-0 space-y-2"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1 min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {err.line ? (
+                      <span className="inline-flex items-center font-mono text-[11px] font-medium px-2 py-0.5 rounded bg-rose-500/12 text-rose-700 dark:text-rose-300 border border-rose-500/25">
+                        Line {err.line}
+                        {err.column ? `:${err.column}` : ''}
+                        {pLabel ? ` · Phase ${pLabel}` : ''}
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="font-mono text-[13px] text-[var(--text-primary)] leading-relaxed whitespace-pre-wrap">
+                    {err.message}
+                  </p>
+                </div>
+
+                {err.line ? (
+                  <button
+                    type="button"
+                    onClick={() => onJumpToLine(err.line, err.column || 1)}
+                    className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-hairline)] cursor-pointer transition-colors"
+                  >
+                    Jump to line
+                    <ArrowUpRight className="w-3 h-3 text-[var(--text-muted)]" />
+                  </button>
+                ) : null}
+              </div>
+
+              {err.suggestion ? (
+                <div className="flex items-start gap-2 rounded-md border border-emerald-600/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-300">
+                  <Lightbulb className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-500 dark:text-amber-400" />
+                  <span className="leading-relaxed">
+                    <strong className="font-semibold">Suggested Fix:</strong>{' '}
+                    <span className="font-mono">{err.suggestion}</span>
+                  </span>
+                </div>
               ) : null}
-              <span>{err.message}</span>
             </div>
-            {err.line ? (
-              <button
-                type="button"
-                onClick={() => onJumpToLine(err.line, err.column || 1)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-hairline)] cursor-pointer transition-colors"
-              >
-                Jump to line
-                <ArrowUpRight className="w-3 h-3 text-[var(--text-muted)]" />
-              </button>
-            ) : null}
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -149,8 +184,9 @@ export default function OutputConsole({
   const isCompiling = vmState.status === 'compiling';
   const isLiveRunning = vmState.status === 'running';
   const chunks = vmState.chunks;
+  const engineLabel =
+    vmState.mode === 'native-only' ? 'Native GCC/G++/JDK' : 'Chronos Compiler VM';
 
-  // Auto-scroll terminal output & auto-focus inline input when running
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
@@ -178,16 +214,19 @@ export default function OutputConsole({
     <div className="flex flex-col h-full">
       {/* Header Bar */}
       <div className="shrink-0 pb-4 flex items-center justify-between gap-3 border-b border-[var(--border-hairline)]">
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <span className="text-xs font-medium text-[var(--text-secondary)]">
             Program Output
+          </span>
+
+          <span className="chronos-engine-badge font-mono text-[10.5px] px-2 py-0.5 rounded bg-[var(--bg-surface)] text-[var(--text-muted)] border border-[var(--border-hairline)]">
+            {engineLabel}
           </span>
 
           {vmState.status === 'success' && (
             <span className="inline-flex items-center gap-1.5 text-xs font-mono text-[var(--text-muted)]">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
               Exited with code {vmState.exitCode ?? 0} · {vmState.durationMs ?? 0} ms
-              {vmState.mode === 'native-only' ? ' (native)' : ''}
             </span>
           )}
 
@@ -206,21 +245,21 @@ export default function OutputConsole({
           )}
 
           {hasBuildErr && (
-            <span className="inline-flex items-center gap-1.5 text-xs font-mono text-rose-500 dark:text-rose-400">
+            <span className="inline-flex items-center gap-1.5 text-xs font-mono text-rose-700 dark:text-rose-400">
               <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
               Flex/Bison Build Error
             </span>
           )}
 
           {hasCompileErr && (
-            <span className="inline-flex items-center gap-1.5 text-xs font-mono text-rose-500 dark:text-rose-400">
+            <span className="inline-flex items-center gap-1.5 text-xs font-mono text-rose-700 dark:text-rose-400">
               <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
               Failed at Phase {compileResult.failedPhase}
             </span>
           )}
 
           {vmState.status === 'error' && !hasCompileErr && !hasBuildErr && (
-            <span className="inline-flex items-center gap-1.5 text-xs font-mono text-rose-500 dark:text-rose-400">
+            <span className="inline-flex items-center gap-1.5 text-xs font-mono text-rose-700 dark:text-rose-400">
               <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
               {vmState.compileError ? 'Compilation Error' : `Exited (${vmState.exitCode ?? 1})`}
             </span>
@@ -246,7 +285,7 @@ export default function OutputConsole({
               disabled={isCompiling}
               onClick={onNativeRun}
               title="Compile & execute directly using native GCC/G++/JDK"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-hairline)] disabled:opacity-50 transition-colors cursor-pointer"
+              className="chronos-native-btn inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-hairline)] disabled:opacity-50 transition-colors cursor-pointer"
             >
               <Terminal className="w-3 h-3" />
               <span>Native Run</span>
@@ -282,7 +321,7 @@ export default function OutputConsole({
           <DiagnosticCard
             title={`Phase ${compileResult.failedPhase} (${
               PHASE_META.find((p) => p.id === compileResult.failedPhase)?.name || 'Compiler'
-            }) Error`}
+            }) — Line-by-Line Diagnostics`}
             errors={compileResult.errors}
             phaseNum={compileResult.failedPhase}
             showPhaseLink={true}
@@ -303,7 +342,7 @@ export default function OutputConsole({
         ) : (
           <div className="space-y-4">
             {chunks.length > 0 || isLiveRunning ? (
-              <div className="font-mono text-[13.5px] leading-[1.65] whitespace-pre-wrap break-words">
+              <div className="chronos-terminal-text font-mono text-[13.5px] leading-[1.65] whitespace-pre-wrap break-words">
                 {chunks.map((chunk, idx) => (
                   <span
                     key={idx}
@@ -338,7 +377,7 @@ export default function OutputConsole({
             ) : null}
 
             {vmState.error && (
-              <div className="rounded-lg border border-rose-500/30 bg-rose-500/5 p-4 font-mono text-[13px] text-rose-500 dark:text-rose-400 whitespace-pre-wrap">
+              <div className="rounded-lg border border-rose-500/35 bg-rose-500/8 p-4 font-mono text-[13px] text-rose-700 dark:text-rose-400 whitespace-pre-wrap">
                 {vmState.error}
               </div>
             )}

@@ -1,12 +1,13 @@
 import React from 'react';
+import { THEMES, resolveThemeId } from '../../styles/themes.js';
 
-function highlightTacText(text, theme) {
+function highlightTacText(text, isDark) {
   if (!text) return null;
   const parts = String(text).split(/(\bt\d+\b|\bL_[a-zA-Z0-9_]+\b)/g);
   return parts.map((part, idx) => {
     if (/^t\d+$/.test(part)) {
       return (
-        <span key={idx} className={theme === 'dark' ? 'text-sky-300' : 'text-sky-700'}>
+        <span key={idx} className={isDark ? 'text-sky-300' : 'text-sky-700'}>
           {part}
         </span>
       );
@@ -16,7 +17,7 @@ function highlightTacText(text, theme) {
         <span
           key={idx}
           className={
-            theme === 'dark'
+            isDark
               ? 'text-amber-300 font-medium'
               : 'text-amber-700 font-medium'
           }
@@ -31,6 +32,7 @@ function highlightTacText(text, theme) {
 
 export default function Phase4IrView({ phaseData, theme }) {
   const instructions = phaseData?.instructions || [];
+  const isDark = THEMES[resolveThemeId(theme)]?.isDark ?? true;
 
   return (
     <div className="flex flex-col h-full">
@@ -61,7 +63,7 @@ export default function Phase4IrView({ phaseData, theme }) {
                     : 'pl-4 text-[var(--text-secondary)]'
                 }`}
               >
-                {highlightTacText(ins.text, theme)}
+                {highlightTacText(ins.text, isDark)}
               </span>
               {ins.meta?.line && (
                 <span className="text-[11px] text-[var(--text-muted)] shrink-0">

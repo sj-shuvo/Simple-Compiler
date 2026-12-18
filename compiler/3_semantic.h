@@ -1,8 +1,8 @@
 /*
  * Phase Name: Phase 3 — Semantic Analyzer Header
  * Input: AST root from Phase 2
- * Core Logic: Two-pass function registration, declaration & arity checks
- * Output: SemanticResult struct and JSON printer
+ * Core Logic: Two-pass function registration, strict type checks & arity checks
+ * Output: SemanticResult struct with line-by-line suggestions and JSON printer
  */
 #ifndef CHRONOS_SEMANTIC_H
 #define CHRONOS_SEMANTIC_H
@@ -13,6 +13,7 @@ typedef struct {
     int line;
     int column;
     char message[256];
+    char suggestion[256];
 } SemError;
 
 typedef struct {

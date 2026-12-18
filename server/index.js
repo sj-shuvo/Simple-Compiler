@@ -6,6 +6,7 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
+import { startTacSession } from './tacRunner.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -15,6 +16,7 @@ const BUILD_DIR = path.join(COMPILER_DIR, 'build');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
 const IS_WIN = process.platform === 'win32';
 const MINICC_BIN = path.join(BUILD_DIR, IS_WIN ? 'minicc.exe' : 'minicc');
+const MINICC_NEXT_BIN = path.join(BUILD_DIR, IS_WIN ? 'minicc_next.exe' : 'minicc_next');
 const PORT = Number(process.env.PORT || 3001);
 
 const COMPILE_TIMEOUT_MS = 8000;
@@ -124,6 +126,7 @@ const buildState = {
   lastError: null,
   durationMs: 0,
 };
+let currentBuildPromise = Promise.resolve({ success: true, durationMs: 0, buildError: null });
 
 function broadcastSse(payload) {
   const data = `data: ${JSON.stringify(payload)}\n\n`;
@@ -136,7 +139,23 @@ function broadcastSse(payload) {
   }
 }
 
-function buildCompilerBinary() {
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function replaceBinaryAtomically(srcPath, destPath) {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      fs.renameSync(srcPath, destPath);
+      return;
+    } catch (err) {
+      if (attempt === 5) throw err;
+      await sleepMs(40 * (attempt + 1));
+    }
+  }
+}
+
+async function buildCompilerBinary() {
   if (!toolchain.flex || !toolchain.bison || !toolchain.gcc) {
     const missing = ['flex', 'bison', 'gcc'].filter((t) => !toolchain[t]).join(', ');
     buildState.ready = false;
@@ -180,9 +199,11 @@ function buildCompilerBinary() {
 
     execFileSync(
       toolchain.gcc.path,
-      ['-std=c99', '-O2', '-Wall', '-Wextra', `-I${COMPILER_DIR}`, `-I${BUILD_DIR}`, '-o', MINICC_BIN, ...cSources],
+      ['-std=c99', '-O2', '-Wall', '-Wextra', `-I${COMPILER_DIR}`, `-I${BUILD_DIR}`, '-o', MINICC_NEXT_BIN, ...cSources],
       { cwd: ROOT_DIR, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
     );
+
+    await replaceBinaryAtomically(MINICC_NEXT_BIN, MINICC_BIN);
 
     const durationMs = Number((performance.now() - start).toFixed(1));
     buildState.ready = true;
@@ -192,6 +213,11 @@ function buildCompilerBinary() {
     console.log(`[chronos-server] Built ${path.basename(MINICC_BIN)} cleanly in ${durationMs} ms`);
     return { success: true, durationMs, buildError: null };
   } catch (err) {
+    try {
+      if (fs.existsSync(MINICC_NEXT_BIN)) fs.unlinkSync(MINICC_NEXT_BIN);
+    } catch {
+      // ignore cleanup
+    }
     const durationMs = Number((performance.now() - start).toFixed(1));
     const stderr = (err.stderr || err.message || 'Unknown build error').toString().trim();
     buildState.ready = false;
@@ -201,6 +227,16 @@ function buildCompilerBinary() {
     console.error(`[chronos-server] Rebuild failed (${durationMs} ms):\n${stderr}`);
     return { success: false, durationMs, buildError: stderr };
   }
+}
+
+function enqueueBuild() {
+  const next = currentBuildPromise.then(() => buildCompilerBinary());
+  currentBuildPromise = next.catch((err) => ({
+    success: false,
+    durationMs: 0,
+    buildError: err?.message || 'Build failed',
+  }));
+  return currentBuildPromise;
 }
 
 function runMinicc(code, dialect) {
@@ -306,7 +342,6 @@ function extractJavaClassName(code) {
   return anyClassMatch ? anyClassMatch[1] : 'Main';
 }
 
-// In-memory store of active interactive terminal sessions
 const sessions = new Map();
 
 function writeSseEvent(res, eventName, dataObj) {
@@ -336,6 +371,10 @@ function terminateSession(sessionId, reason = 'Stopped by user') {
   const session = sessions.get(sessionId);
   if (!session || session.exited) return false;
 
+  if (typeof session.terminate === 'function') {
+    return session.terminate(reason);
+  }
+
   session.stopReason = reason;
   if (session.idleTimer) {
     clearTimeout(session.idleTimer);
@@ -359,7 +398,7 @@ function resetIdleTimer(session) {
   }, IDLE_TIMEOUT_MS);
 }
 
-async function compileAndStartSession(code, language) {
+async function compileAndStartNativeSession(code, language) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chronos-run-'));
   const startCompile = performance.now();
 
@@ -458,6 +497,7 @@ async function compileAndStartSession(code, language) {
 
     const session = {
       id: sessionId,
+      engine: 'native',
       child,
       tmpDir,
       startExec,
@@ -520,28 +560,21 @@ async function compileAndStartSession(code, language) {
     return { sessionId, compileDurationMs: session.compileDurationMs };
   } catch (err) {
     cleanupDirWithRetry(tmpDir);
-    return { error: err?.message || 'Failed to launch interactive execution session.' };
+    return { error: err?.message || 'Failed to launch native execution session.' };
   }
 }
 
-// Initial build if missing
-if (!fs.existsSync(MINICC_BIN)) {
-  buildCompilerBinary();
-} else {
-  buildState.ready = true;
-}
+// Always rebuild minicc(.exe) cleanly on server startup
+enqueueBuild();
 
-// Watch compiler/ (.l, .y, .c, .h) for live IDE edits -> auto-rebuild + SSE push
+// Dual Windows/Linux watcher: fs.watch + fs.watchFile polling (250ms debounce)
 let watchTimer = null;
-fs.watch(COMPILER_DIR, { recursive: false }, (_eventType, filename) => {
+function scheduleRebuild(filename) {
   if (!filename) return;
-  if (filename.startsWith('build')) return;
-  if (!/\.(l|y|c|h)$/i.test(filename)) return;
-
   if (watchTimer) clearTimeout(watchTimer);
-  watchTimer = setTimeout(() => {
+  watchTimer = setTimeout(async () => {
     console.log(`[chronos-server] Detected change in compiler/${filename} -> rebuilding...`);
-    const result = buildCompilerBinary();
+    const result = await enqueueBuild();
     broadcastSse({
       type: 'rebuilt',
       file: filename,
@@ -550,13 +583,35 @@ fs.watch(COMPILER_DIR, { recursive: false }, (_eventType, filename) => {
       buildError: result.buildError,
     });
   }, 250);
+}
+
+fs.watch(COMPILER_DIR, { recursive: false }, (_eventType, filename) => {
+  if (!filename) return;
+  if (filename.startsWith('build')) return;
+  if (!/\.(l|y|c|h)$/i.test(filename)) return;
+  scheduleRebuild(filename);
 });
+
+try {
+  for (const entry of fs.readdirSync(COMPILER_DIR)) {
+    if (!/\.(l|y|c|h)$/i.test(entry)) continue;
+    const fullPath = path.join(COMPILER_DIR, entry);
+    fs.watchFile(fullPath, { interval: 300 }, (curr, prev) => {
+      if (curr.mtimeMs !== prev.mtimeMs) {
+        scheduleRebuild(entry);
+      }
+    });
+  }
+} catch (watchErr) {
+  console.warn('[chronos-server] watchFile setup warning:', watchErr.message);
+}
 
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
 
-app.get('/api/health', (_req, res) => {
+app.get('/api/health', async (_req, res) => {
+  await currentBuildPromise;
   res.json({
     ok: true,
     toolchain,
@@ -596,18 +651,27 @@ app.post('/api/compile', async (req, res) => {
     terminateSession(previousSessionId, 'Restarted by user');
   }
 
+  await currentBuildPromise;
+
   if (buildState.lastError || !fs.existsSync(MINICC_BIN)) {
-    const rebuild = buildCompilerBinary();
+    const rebuild = await enqueueBuild();
     if (!rebuild.success) {
       return res.json({
         success: false,
         failedPhase: 0,
         buildError: rebuild.buildError,
         compileError: rebuild.buildError,
-        errors: [{ phase: 0, line: 1, column: 1, message: rebuild.buildError }],
+        errors: [{
+          phase: 0,
+          line: 1,
+          column: 1,
+          message: rebuild.buildError,
+          suggestion: 'Fix the Flex (.l) or Bison (.y) syntax error in compiler/.',
+        }],
         phases: {},
         sessionId: null,
         status: 'error',
+        engine: 'chronos-tac',
         totalDurationMs: 0,
       });
     }
@@ -622,20 +686,19 @@ app.post('/api/compile', async (req, res) => {
         buildError: null,
         compileError: null,
         sessionId: null,
-        status: 'compile-error',
+        status: 'error',
+        engine: 'chronos-tac',
       });
     }
 
-    const launched = await compileAndStartSession(code, language);
-    if (launched.error) {
-      return res.json({
-        ...compilerReport,
-        buildError: null,
-        compileError: launched.error,
-        sessionId: null,
-        status: 'native-compile-error',
-      });
-    }
+    const instructions = compilerReport.phases?.['4']?.data?.instructions || [];
+    const symbols = compilerReport.phases?.['3']?.data?.symbols || [];
+    const launched = startTacSession({
+      instructions,
+      symbols,
+      sessions,
+      emitSessionEvent,
+    });
 
     return res.json({
       ...compilerReport,
@@ -643,6 +706,7 @@ app.post('/api/compile', async (req, res) => {
       compileError: null,
       sessionId: launched.sessionId,
       status: 'running',
+      engine: 'chronos-tac',
     });
   } catch (err) {
     return res.status(500).json({
@@ -653,6 +717,7 @@ app.post('/api/compile', async (req, res) => {
       phases: {},
       sessionId: null,
       status: 'error',
+      engine: 'chronos-tac',
       totalDurationMs: 0,
     });
   }
@@ -666,13 +731,14 @@ app.post('/api/run-native', async (req, res) => {
   }
 
   try {
-    const launched = await compileAndStartSession(code, language);
+    const launched = await compileAndStartNativeSession(code, language);
     if (launched.error) {
       return res.json({
         success: false,
         compileError: launched.error,
         sessionId: null,
         status: 'native-compile-error',
+        engine: 'native',
       });
     }
 
@@ -681,6 +747,7 @@ app.post('/api/run-native', async (req, res) => {
       compileError: null,
       sessionId: launched.sessionId,
       status: 'running',
+      engine: 'native',
     });
   } catch (err) {
     return res.status(500).json({
@@ -688,6 +755,7 @@ app.post('/api/run-native', async (req, res) => {
       compileError: err.message,
       sessionId: null,
       status: 'error',
+      engine: 'native',
     });
   }
 });
@@ -707,7 +775,6 @@ app.get('/api/session/:id/stream', (req, res) => {
     return;
   }
 
-  // Replay buffered early chunks before live streaming
   for (const item of session.history) {
     writeSseEvent(res, item.event, item.data);
   }
@@ -731,8 +798,12 @@ app.post('/api/session/:id/input', (req, res) => {
 
   const data = String(req.body?.data ?? '');
   try {
-    session.child.stdin.write(data);
-    resetIdleTimer(session);
+    if (typeof session.writeInput === 'function') {
+      session.writeInput(data);
+    } else {
+      session.child.stdin.write(data);
+      resetIdleTimer(session);
+    }
     return res.json({ ok: true });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });

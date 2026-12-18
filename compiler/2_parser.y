@@ -18,6 +18,7 @@ typedef struct {
     int line;
     int column;
     char message[256];
+    char suggestion[256];
 } SynError;
 
 AstNode *g_ast_root = NULL;
@@ -25,12 +26,43 @@ SynError g_syn_errors[16];
 int g_syn_error_count = 0;
 const char *g_dialect = "c";
 
+static void build_syntax_suggestion(const char *msg, char *out, size_t sz) {
+    if (!msg) {
+        snprintf(out, sz, "Check syntax near this line.");
+        return;
+    }
+    if (strstr(msg, "expecting ';'") || strstr(msg, "expecting ',' or ';'")) {
+        snprintf(out, sz, "Missing ';' at the end of the previous statement.");
+    } else if (strstr(msg, "expecting ')'")) {
+        snprintf(out, sz, "Expected ')' to close the expression or parameter list.");
+    } else if (strstr(msg, "expecting '}'")) {
+        snprintf(out, sz, "Expected '}' to close the code block.");
+    } else if (strstr(msg, "expecting '('")) {
+        snprintf(out, sz, "Expected '(' after control keyword or function name.");
+    } else if (strstr(msg, "expecting ']'")) {
+        snprintf(out, sz, "Expected ']' to close array index or declaration.");
+    } else {
+        const char *exp = strstr(msg, "expecting ");
+        if (exp) {
+            exp += 10;
+            snprintf(out, sz, "Expected %s here.", exp);
+        } else {
+            snprintf(out, sz, "Check syntax near '%s' (missing delimiter, keyword, or expression).", yytext && yytext[0] ? yytext : "EOF");
+        }
+    }
+}
+
 void yyerror(const char *msg) {
     if (g_syn_error_count >= 16) return;
     SynError *e = &g_syn_errors[g_syn_error_count++];
     e->line = yylineno > 0 ? yylineno : 1;
     e->column = 1;
-    snprintf(e->message, sizeof(e->message), "%s near '%s'", msg ? msg : "Syntax error", yytext ? yytext : "EOF");
+    if (msg && strstr(msg, "unexpected")) {
+        snprintf(e->message, sizeof(e->message), "%s", msg);
+    } else {
+        snprintf(e->message, sizeof(e->message), "%s near '%s'", msg ? msg : "Syntax error", yytext ? yytext : "EOF");
+    }
+    build_syntax_suggestion(msg, e->suggestion, sizeof(e->suggestion));
 }
 
 static const char *norm_type(const char *raw) {
@@ -59,6 +91,7 @@ static AstNode *make_assign(const char *op, AstNode *target, AstNode *val, int l
 %}
 
 %locations
+%error-verbose
 
 %union {
     char *sval;
@@ -87,6 +120,8 @@ static AstNode *make_assign(const char *op, AstNode *target, AstNode *val, int l
 %type <node> block stmt_list stmt var_decl decl_items decl_item
 %type <node> if_stmt while_stmt for_stmt return_stmt io_stmt
 %type <node> cout_chain cin_chain scanf_targets arg_list expr expr_opt array_elems
+
+%start program
 
 %%
 
@@ -181,6 +216,10 @@ stmt_list
     : stmt { $$ = $1; }
     | stmt_list stmt { $$ = ast_append($1, $2); }
     ;
+opt_semi
+    : ';'
+    /* | */
+    ;
 
 stmt
     : block       { $$ = $1; }
@@ -190,7 +229,7 @@ stmt
     | for_stmt    { $$ = $1; }
     | return_stmt { $$ = $1; }
     | io_stmt     { $$ = $1; }
-    | expr ';' {
+    | expr opt_semi {
         AstNode *s = ast_new("ExprStmt", @1.first_line, @1.first_column);
         s->left = $1;
         $$ = s;
@@ -199,7 +238,7 @@ stmt
     ;
 
 var_decl
-    : TYPE decl_items ';' {
+    : TYPE decl_items opt_semi {
         for (AstNode *cur = $2; cur; cur = cur->next) cur->dataType = xstrdup(norm_type($1));
         if (!$2->next) $$ = $2;
         else {
@@ -208,7 +247,7 @@ var_decl
             $$ = dl;
         }
     }
-    | TYPE '[' ']' IDENTIFIER '=' '{' array_elems '}' ';' {
+    | TYPE '[' ']' IDENTIFIER '=' '{' array_elems '}' opt_semi {
         AstNode *a = ast_new("ArrayDecl", @1.first_line, @1.first_column);
         a->dataType = xstrdup(norm_type($1));
         a->name = $4;
@@ -217,14 +256,14 @@ var_decl
         a->init = lit;
         $$ = a;
     }
-    | TYPE '[' ']' IDENTIFIER '=' NEW TYPE '[' expr ']' ';' {
+    | TYPE '[' ']' IDENTIFIER '=' NEW TYPE '[' expr ']' opt_semi {
         AstNode *a = ast_new("ArrayDecl", @1.first_line, @1.first_column);
         a->dataType = xstrdup(norm_type($1));
         a->name = $4;
         a->left = $9;
         $$ = a;
     }
-    | SCANNER_TYPE IDENTIFIER '=' NEW SCANNER_TYPE '(' IDENTIFIER '.' IDENTIFIER ')' ';' {
+    | SCANNER_TYPE IDENTIFIER '=' NEW SCANNER_TYPE '(' IDENTIFIER '.' IDENTIFIER ')' opt_semi {
         AstNode *v = ast_new("VarDecl", @1.first_line, @1.first_column);
         v->dataType = xstrdup("Scanner");
         v->name = $2;
@@ -329,8 +368,8 @@ for_stmt
     ;
 
 return_stmt
-    : RETURN ';' { $$ = ast_new("ReturnStmt", @1.first_line, @1.first_column); }
-    | RETURN expr ';' {
+    : RETURN opt_semi { $$ = ast_new("ReturnStmt", @1.first_line, @1.first_column); }
+    | RETURN expr opt_semi {
         AstNode *n = ast_new("ReturnStmt", @1.first_line, @1.first_column);
         n->left = $2;
         $$ = n;
@@ -338,7 +377,7 @@ return_stmt
     ;
 
 io_stmt
-    : PRINTF '(' STRING_LIT ')' ';' {
+    : PRINTF '(' STRING_LIT ')' opt_semi {
         AstNode *p = ast_new("PrintStmt", @1.first_line, @1.first_column);
         p->op = xstrdup("printf");
         AstNode *fmt = ast_new("Literal", @3.first_line, @3.first_column);
@@ -347,7 +386,7 @@ io_stmt
         p->left = fmt;
         $$ = p;
     }
-    | PRINTF '(' STRING_LIT ',' arg_list ')' ';' {
+    | PRINTF '(' STRING_LIT ',' arg_list ')' opt_semi {
         AstNode *p = ast_new("PrintStmt", @1.first_line, @1.first_column);
         p->op = xstrdup("printf");
         AstNode *fmt = ast_new("Literal", @3.first_line, @3.first_column);
@@ -357,32 +396,32 @@ io_stmt
         p->body = $5;
         $$ = p;
     }
-    | SCANF '(' STRING_LIT ',' scanf_targets ')' ';' {
+    | SCANF '(' STRING_LIT ',' scanf_targets ')' opt_semi {
         AstNode *s = ast_new("ScanStmt", @1.first_line, @1.first_column);
         s->op = xstrdup("scanf");
         s->body = $5;
         $$ = s;
     }
-    | COUT cout_chain ';' {
+    | COUT cout_chain opt_semi {
         AstNode *p = ast_new("PrintStmt", @1.first_line, @1.first_column);
         p->op = xstrdup("stream");
         p->body = $2;
         $$ = p;
     }
-    | CIN cin_chain ';' {
+    | CIN cin_chain opt_semi {
         AstNode *s = ast_new("ScanStmt", @1.first_line, @1.first_column);
         s->op = xstrdup("cin");
         s->body = $2;
         $$ = s;
     }
-    | SYS_PRINTLN '(' expr_opt ')' ';' {
+    | SYS_PRINTLN '(' expr_opt ')' opt_semi {
         AstNode *p = ast_new("PrintStmt", @1.first_line, @1.first_column);
         p->op = xstrdup("println");
         p->body = $3;
         p->newline = 1;
         $$ = p;
     }
-    | SYS_PRINT '(' expr ')' ';' {
+    | SYS_PRINT '(' expr ')' opt_semi {
         AstNode *p = ast_new("PrintStmt", @1.first_line, @1.first_column);
         p->op = xstrdup("print");
         p->body = $3;

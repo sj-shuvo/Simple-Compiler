@@ -8,7 +8,7 @@ import {
   ChevronRight,
   ChevronDown,
 } from 'lucide-react';
-import { THEMES } from '../../styles/themes.js';
+import { THEMES, resolveThemeId } from '../../styles/themes.js';
 
 const NODE_W = 152;
 const NODE_H = 48;
@@ -379,7 +379,7 @@ export default function Phase2SyntaxView({ ast, onSelectLine, theme }) {
 
   const viewportRef = useRef(null);
   const layout = useMemo(() => buildLayoutTree(ast), [ast]);
-  const palette = THEMES[theme]?.ast || THEMES.dark.ast;
+  const palette = THEMES[resolveThemeId(theme)]?.ast || THEMES.slate.ast;
 
   // Compute optimal zoom & centered pan so root node and branches are never clipped
   const fitAndCenterTree = useCallback(() => {

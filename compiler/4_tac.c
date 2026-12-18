@@ -33,7 +33,8 @@ void tac_format_text(TacInstr *ins) {
     else if (strcmp(ins->op, "ARR_STORE") == 0) snprintf(ins->text, sizeof(ins->text), "%s[%s] = %s", ins->res, ins->arg1, ins->arg2);
     else if (strcmp(ins->op, "ARR_LEN") == 0) snprintf(ins->text, sizeof(ins->text), "%s = LEN(%s)", ins->res, ins->arg1);
     else if (strcmp(ins->op, "PRINTF") == 0) snprintf(ins->text, sizeof(ins->text), ins->arg2[0] ? "PRINTF \"%s\", %s" : "PRINTF \"%s\"", ins->arg1, ins->arg2);
-    else if (strcmp(ins->op, "PRINT") == 0) snprintf(ins->text, sizeof(ins->text), "PRINT %s", ins->extra);
+    else if (strcmp(ins->op, "PRINT") == 0) snprintf(ins->text, sizeof(ins->text), "PRINT %s", ins->arg1);
+    else if (strcmp(ins->op, "PRINTLN") == 0) snprintf(ins->text, sizeof(ins->text), "PRINTLN %s", ins->arg1);
     else if (strcmp(ins->op, "SCAN") == 0) snprintf(ins->text, sizeof(ins->text), "%s = READ(%s)", ins->res, ins->arg1);
     else if (strcmp(ins->op, "SCAN_CALL") == 0) snprintf(ins->text, sizeof(ins->text), "%s = SCANNER.%s()", ins->res, ins->arg1);
 }
@@ -203,21 +204,24 @@ static void gen_stmt(AstNode *s) {
         char d[128]; gen_expr(s->left, d, sizeof(d));
     } else if (strcmp(k, "PrintStmt") == 0) {
         if (s->op && strcmp(s->op, "printf") == 0) {
-            char args[128] = "";
+            char args[256] = "";
             for (AstNode *it = s->body; it; it = it->next) {
                 char iv[128]; gen_expr(it, iv, sizeof(iv));
                 if (args[0]) strncat(args, ", ", sizeof(args) - strlen(args) - 1);
                 strncat(args, iv, sizeof(args) - strlen(args) - 1);
             }
             emit("PRINTF", NULL, s->left ? s->left->val : "", args, NULL, NULL, s->line);
+        } else if (!s->body && s->newline) {
+            emit("PRINTLN", NULL, "\"\"", NULL, NULL, NULL, s->line);
         } else {
-            char items[256] = "";
             for (AstNode *it = s->body; it; it = it->next) {
                 char iv[128]; gen_expr(it, iv, sizeof(iv));
-                if (items[0]) strncat(items, ", ", sizeof(items) - strlen(items) - 1);
-                strncat(items, iv, sizeof(items) - strlen(items) - 1);
+                if (!it->next && s->newline) {
+                    emit("PRINTLN", NULL, iv, NULL, NULL, NULL, s->line);
+                } else {
+                    emit("PRINT", NULL, iv, NULL, NULL, NULL, s->line);
+                }
             }
-            emit("PRINT", NULL, NULL, NULL, NULL, items, s->line);
         }
     } else if (strcmp(k, "ScanStmt") == 0) {
         for (AstNode *t = s->body; t; t = t->next) emit("SCAN", NULL, s->op, NULL, t->name, NULL, s->line);
@@ -236,8 +240,12 @@ void tac_print_json(FILE *out, double durationMs) {
         if (i > 0) fputc(',', out);
         fprintf(out, "{\"id\":%d,\"op\":", g_tac[i].id);
         print_json_string(out, g_tac[i].op);
-        fputs(",\"text\":", out);
-        print_json_string(out, g_tac[i].text);
+        fputs(",\"oper\":", out); print_json_string(out, g_tac[i].oper);
+        fputs(",\"arg1\":", out); print_json_string(out, g_tac[i].arg1);
+        fputs(",\"arg2\":", out); print_json_string(out, g_tac[i].arg2);
+        fputs(",\"res\":", out); print_json_string(out, g_tac[i].res);
+        fputs(",\"extra\":", out); print_json_string(out, g_tac[i].extra);
+        fputs(",\"text\":", out); print_json_string(out, g_tac[i].text);
         fprintf(out, ",\"meta\":{\"line\":%d}}", g_tac[i].line);
     }
     fprintf(out, "],\"tempCount\":%d,\"labelCount\":%d},\"errors\":[],\"summary\":\"Generated %d TAC ops\"}",

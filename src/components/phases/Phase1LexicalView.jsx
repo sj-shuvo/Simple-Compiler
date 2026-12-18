@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ChevronDown, Search } from 'lucide-react';
+import { THEMES, resolveThemeId } from '../../styles/themes.js';
 
 const TOKEN_CHIP_TINTS = {
   KEYWORD: 'bg-violet-500/12 text-violet-300',
@@ -59,7 +60,8 @@ export default function Phase1LexicalView({ phaseData, onTokenClick, theme }) {
     return Array.from(map.entries());
   }, [filteredTokens]);
 
-  const chipTints = theme === 'dark' ? TOKEN_CHIP_TINTS : LIGHT_TOKEN_CHIP_TINTS;
+  const isDark = THEMES[resolveThemeId(theme)]?.isDark ?? true;
+  const chipTints = isDark ? TOKEN_CHIP_TINTS : LIGHT_TOKEN_CHIP_TINTS;
 
   return (
     <div className="flex flex-col h-full">

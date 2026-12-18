@@ -31,24 +31,32 @@ int symtab_sizeBytes_for(const char *type, int isArray, int arrayLen) {
     return isArray ? base * (arrayLen > 0 ? arrayLen : 1) : base;
 }
 
-int symtab_exists_in_scope(const char *name, const char *scope) {
+Symbol *symtab_find_in_scope(const char *name, const char *scope) {
     for (int i = 0; i < g_symbol_count; i++) {
         if (strcmp(g_symbols[i].name, name) == 0 && strcmp(g_symbols[i].scope, scope) == 0) {
-            return 1;
+            return &g_symbols[i];
         }
     }
-    return 0;
+    return NULL;
 }
 
-int symtab_lookup(const char *name, const char *fnScope) {
+int symtab_exists_in_scope(const char *name, const char *scope) {
+    return symtab_find_in_scope(name, scope) != NULL;
+}
+
+Symbol *symtab_find(const char *name, const char *fnScope) {
     for (int i = g_symbol_count - 1; i >= 0; i--) {
         if (strcmp(g_symbols[i].name, name) == 0) {
             if (strcmp(g_symbols[i].scope, fnScope) == 0 || strcmp(g_symbols[i].scope, "global") == 0) {
-                return 1;
+                return &g_symbols[i];
             }
         }
     }
-    return 0;
+    return NULL;
+}
+
+int symtab_lookup(const char *name, const char *fnScope) {
+    return symtab_find(name, fnScope) != NULL;
 }
 
 void symtab_add(const char *name, const char *type, const char *kind, const char *scope, int line, int sizeBytes, int isArray) {

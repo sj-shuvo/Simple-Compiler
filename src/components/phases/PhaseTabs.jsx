@@ -16,7 +16,7 @@ export default function PhaseTabs({
   return (
     <nav
       aria-label="Compiler inspector tabs"
-      className="h-[44px] shrink-0 px-5 flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] bg-[var(--bg-chrome)] overflow-x-auto"
+      className="chronos-phase-tabs relative z-10 h-[44px] shrink-0 px-5 flex items-center justify-between gap-4 border-b border-[var(--border-hairline)] bg-[var(--bg-chrome)] overflow-x-auto"
     >
       <div className="flex items-center gap-5 h-full min-w-max">
         {tabs.map((tab) => {
@@ -26,9 +26,9 @@ export default function PhaseTabs({
               key={String(tab.id)}
               type="button"
               onClick={() => onSelectTab(tab.id)}
-              className={`relative h-full inline-flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`chronos-tab-btn relative h-full inline-flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 isActive
-                  ? 'text-[var(--text-primary)]'
+                  ? 'is-active text-[var(--text-primary)]'
                   : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
               }`}
             >
@@ -39,7 +39,7 @@ export default function PhaseTabs({
               )}
               <span>{tab.label}</span>
               {isActive && (
-                <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-[var(--text-primary)] rounded-t-full" />
+                <span className="chronos-tab-indicator absolute bottom-0 left-0 right-0 h-[2px] bg-[var(--text-primary)] rounded-t-full" />
               )}
             </button>
           );

@@ -11,7 +11,7 @@ export default function StepperFooter({
   onSelectTab,
 }) {
   return (
-    <footer className="h-[40px] shrink-0 px-5 flex items-center justify-between gap-3 border-t border-[var(--border-hairline)] bg-[var(--bg-chrome)] text-xs">
+    <footer className="chronos-footer relative z-10 h-[40px] shrink-0 px-5 flex items-center justify-between gap-3 border-t border-[var(--border-hairline)] bg-[var(--bg-chrome)] text-xs">
       {/* Left: Clickable Console Status Pill + Run Toast */}
       <div className="flex items-center gap-3 min-w-0">
         <button
@@ -21,6 +21,7 @@ export default function StepperFooter({
         >
           <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${consoleDot}`} />
           <span className="font-mono text-[11px] truncate">{consoleLabel}</span>
+          <span className="chronos-blink-cursor text-[11px] leading-none" aria-hidden="true">▋</span>
         </button>
 
         {runToast && activeTab !== 'output' && (

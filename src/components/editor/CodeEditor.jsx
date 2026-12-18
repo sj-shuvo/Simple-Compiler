@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import Editor from '@monaco-editor/react';
 import { Check, ClipboardPaste, Copy } from 'lucide-react';
 import { DIALECTS } from '../../data/presets.js';
+import { THEME_LIST, resolveThemeId } from '../../styles/themes.js';
 
 export default function CodeEditor({
   code,
@@ -19,66 +20,24 @@ export default function CodeEditor({
   const [pasteNotice, setPasteNotice] = useState(null);
 
   const dialectMeta = DIALECTS[dialect] || DIALECTS.c;
+  const resolvedThemeId = resolveThemeId(theme);
+  const monacoThemeName = `chronos-${resolvedThemeId}`;
 
   const handleBeforeMount = (monaco) => {
-    // Dimmed Slate (Dark) — #1E222B canvas
-    monaco.editor.defineTheme('chronos-dark', {
-      base: 'vs-dark',
-      inherit: true,
-      rules: [
-        { token: 'comment', foreground: '6F7A90', fontStyle: 'italic' },
-        { token: 'keyword', foreground: 'C792EA', fontStyle: 'bold' },
-        { token: 'type', foreground: '82AAFF' },
-        { token: 'string', foreground: 'C3E88D' },
-        { token: 'number', foreground: 'F78C6C' },
-        { token: 'operator', foreground: '89DDFF' },
-        { token: 'delimiter', foreground: 'A0AABF' },
-      ],
-      colors: {
-        'editor.background': '#1E222B',
-        'editor.foreground': '#E3E8F0',
-        'editor.lineHighlightBackground': '#252A35',
-        'editor.selectionBackground': '#3A4254',
-        'editorCursor.foreground': '#2EA07B',
-        'editorLineNumber.foreground': '#525C70',
-        'editorLineNumber.activeForeground': '#A0AABF',
-        'editorGutter.background': '#1E222B',
-        'editorWidget.background': '#252A35',
-        'editorWidget.border': '#3A4254',
-      },
-    });
-
-    // Soft Alabaster (Light) — #F5F6F8 canvas
-    monaco.editor.defineTheme('chronos-light', {
-      base: 'vs',
-      inherit: true,
-      rules: [
-        { token: 'comment', foreground: '7B8496', fontStyle: 'italic' },
-        { token: 'keyword', foreground: '7C3AED', fontStyle: 'bold' },
-        { token: 'type', foreground: '2563EB' },
-        { token: 'string', foreground: '15803D' },
-        { token: 'number', foreground: 'B45309' },
-        { token: 'operator', foreground: '0E7490' },
-        { token: 'delimiter', foreground: '525B6C' },
-      ],
-      colors: {
-        'editor.background': '#F5F6F8',
-        'editor.foreground': '#1F2430',
-        'editor.lineHighlightBackground': '#ECEFF4',
-        'editor.selectionBackground': '#CBD2DF',
-        'editorCursor.foreground': '#2C3545',
-        'editorLineNumber.foreground': '#9AA3B5',
-        'editorLineNumber.activeForeground': '#1F2430',
-        'editorGutter.background': '#F5F6F8',
-        'editorWidget.background': '#FAFAFC',
-        'editorWidget.border': '#CBD2DF',
-      },
-    });
+    for (const t of THEME_LIST) {
+      monaco.editor.defineTheme(`chronos-${t.id}`, {
+        base: t.monacoBase,
+        inherit: true,
+        rules: t.monacoRules,
+        colors: t.monacoColors,
+      });
+    }
   };
 
   const handleMount = (editor, monaco) => {
     editorRef.current = editor;
     monacoRef.current = monaco;
+    monaco.editor.setTheme(monacoThemeName);
 
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
       if (onRunShortcut) onRunShortcut();
@@ -141,6 +100,20 @@ export default function CodeEditor({
     }
   };
 
+  // Sync Monaco theme & cursor polish instantaneously when theme changes
+  useEffect(() => {
+    if (monacoRef.current) {
+      monacoRef.current.editor.setTheme(monacoThemeName);
+    }
+    if (editorRef.current) {
+      editorRef.current.updateOptions({
+        cursorStyle: resolvedThemeId === 'retro' ? 'block' : 'line',
+        cursorBlinking: resolvedThemeId === 'retro' ? 'phase' : 'smooth',
+        fontSize: resolvedThemeId === 'retro' ? 14 : 13.5,
+      });
+    }
+  }, [monacoThemeName, resolvedThemeId]);
+
   // Sync error squiggles into Monaco
   useEffect(() => {
     const editor = editorRef.current;
@@ -159,7 +132,9 @@ export default function CodeEditor({
         startColumn: col,
         endLineNumber: line,
         endColumn: Math.min(maxCol, col + 6),
-        message: `[Phase ${err.phase}] ${err.message}`,
+        message: err.suggestion
+          ? `[Phase ${err.phase}] ${err.message}\nSuggested Fix: ${err.suggestion}`
+          : `[Phase ${err.phase}] ${err.message}`,
       };
     });
 
@@ -263,20 +238,21 @@ export default function CodeEditor({
           height="100%"
           language={dialectMeta.monacoLang}
           value={code}
-          theme={theme === 'dark' ? 'chronos-dark' : 'chronos-light'}
+          theme={monacoThemeName}
           beforeMount={handleBeforeMount}
           onMount={handleMount}
           onChange={(val) => onChange(val ?? '')}
           options={{
             contextmenu: true,
             fontFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, monospace',
-            fontSize: 13.5,
+            fontSize: resolvedThemeId === 'retro' ? 14 : 13.5,
             lineHeight: 22.5,
             minimap: { enabled: false },
             scrollBeyondLastLine: false,
             automaticLayout: true,
             smoothScrolling: true,
-            cursorBlinking: 'smooth',
+            cursorStyle: resolvedThemeId === 'retro' ? 'block' : 'line',
+            cursorBlinking: resolvedThemeId === 'retro' ? 'phase' : 'smooth',
             cursorSmoothCaretAnimation: 'on',
             padding: { top: 16, bottom: 16 },
             renderLineHighlight: 'line',

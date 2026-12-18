@@ -26,6 +26,7 @@ typedef struct {
     int line;
     int column;
     char message[256];
+    char suggestion[256];
 } LexError;
 
 #define MAX_LEX_TOKENS 4096
@@ -50,12 +51,13 @@ static void add_token(const char *type, const char *category, const char *val, i
     t->endColumn = col + len;
 }
 
-static void add_lex_error(int line, int col, const char *msg) {
+static void add_lex_error(int line, int col, const char *msg, const char *sug) {
     if (g_lex_error_count >= MAX_LEX_ERRORS) return;
     LexError *e = &g_lex_errors[g_lex_error_count++];
     e->line = line;
     e->column = col;
     snprintf(e->message, sizeof(e->message), "%s", msg);
+    snprintf(e->suggestion, sizeof(e->suggestion), "%s", sug ? sug : "");
 }
 
 static char *unquote_literal(const char *src) {
@@ -88,6 +90,7 @@ ID          {LETTER}({LETTER}|{DIGIT})*
 INT         {DIGIT}+
 FLOAT       {DIGIT}+\.{DIGIT}+
 
+/* change comments // to # */
 %%
 
 [ \t\r]+                        { /* skip horizontal whitespace */ }
@@ -132,6 +135,11 @@ FLOAT       {DIGIT}+\.{DIGIT}+
     yylval.sval = decoded;
     return STRING_LIT;
 }
+["]([^"\\\n]|\\.)* {
+    add_lex_error(yylineno, yylloc.first_column,
+                  "Unterminated string literal.",
+                  "Add a closing double quote '\"' before the end of the line.");
+}
 [']([^'\\\n]|\\.)['] {
     char *decoded = unquote_literal(yytext);
     add_token("CHAR", "CHAR", decoded, yylineno, yylloc.first_column, yyleng);
@@ -162,9 +170,10 @@ FLOAT       {DIGIT}+\.{DIGIT}+
 [(){}\[\];,.]   { add_token("PUNCTUATION", "PUNCTUATION", yytext, yylineno, yylloc.first_column, yyleng); return yytext[0]; }
 
 . {
-    char msg[128];
-    snprintf(msg, sizeof(msg), "Unexpected character '%c' at line %d, col %d", yytext[0], yylineno, yylloc.first_column);
-    add_lex_error(yylineno, yylloc.first_column, msg);
+    char msg[128], sug[160];
+    snprintf(msg, sizeof(msg), "Unexpected character '%c' at line %d, col %d.", yytext[0], yylineno, yylloc.first_column);
+    snprintf(sug, sizeof(sug), "Remove '%c' or replace it with a valid operator or identifier.", yytext[0]);
+    add_lex_error(yylineno, yylloc.first_column, msg, sug);
 }
 
 %%

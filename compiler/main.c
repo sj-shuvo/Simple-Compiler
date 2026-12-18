@@ -15,10 +15,11 @@
 #include "6_codegen.h"
 
 typedef struct { int id; char *type; char *category; char *value; int line; int column; int endColumn; } LexToken;
-typedef struct { int line; int column; char message[256]; } LexError;
-typedef struct { int line; int column; char message[256]; } SynError;
+typedef struct { int line; int column; char message[256]; char suggestion[256]; } LexError;
+typedef struct { int line; int column; char message[256]; char suggestion[256]; } SynError;
 
 extern FILE *yyin;
+extern int yylex(void);
 extern int yyparse(void);
 extern int yylineno;
 extern LexToken g_tokens[];
@@ -58,7 +59,10 @@ static void print_phase1_json(FILE *out, double ms) {
     for (int i = 0; i < g_lex_error_count; i++) {
         if (i > 0) fputc(',', out);
         fprintf(out, "{\"phase\":1,\"line\":%d,\"column\":%d,\"message\":", g_lex_errors[i].line, g_lex_errors[i].column);
-        print_json_string(out, g_lex_errors[i].message); fputc('}', out);
+        print_json_string(out, g_lex_errors[i].message);
+        fputs(",\"suggestion\":", out);
+        print_json_string(out, g_lex_errors[i].suggestion);
+        fputc('}', out);
     }
     fputs("],\"summary\":\"Lexical scan complete\"}", out);
 }
@@ -70,7 +74,10 @@ static void print_phase2_json(FILE *out, int ok, double ms) {
     for (int i = 0; i < g_syn_error_count; i++) {
         if (i > 0) fputc(',', out);
         fprintf(out, "{\"phase\":2,\"line\":%d,\"column\":%d,\"message\":", g_syn_errors[i].line, g_syn_errors[i].column);
-        print_json_string(out, g_syn_errors[i].message); fputc('}', out);
+        print_json_string(out, g_syn_errors[i].message);
+        fputs(",\"suggestion\":", out);
+        print_json_string(out, g_syn_errors[i].suggestion);
+        fputc('}', out);
     }
     fputs("],\"summary\":\"Syntax parse complete\"}", out);
 }
@@ -88,6 +95,10 @@ int main(int argc, char **argv) {
     clock_t tTotal = clock();
     clock_t tParse = clock();
     int parseRc = yyparse();
+    if (parseRc != 0 || g_lex_error_count > 0) {
+        /* Drain remaining tokens so Phase 1 reports all lexical errors across the entire file */
+        while (yylex() != 0) { }
+    }
     double parseMs = ms_since(tParse);
     if (yyin && yyin != stdin) fclose(yyin);
 
@@ -113,19 +124,28 @@ int main(int argc, char **argv) {
         for (int i = 0; i < g_lex_error_count; i++) {
             if (i > 0) fputc(',', stdout);
             fprintf(stdout, "{\"phase\":1,\"line\":%d,\"column\":%d,\"message\":", g_lex_errors[i].line, g_lex_errors[i].column);
-            print_json_string(stdout, g_lex_errors[i].message); fputc('}', stdout);
+            print_json_string(stdout, g_lex_errors[i].message);
+            fputs(",\"suggestion\":", stdout);
+            print_json_string(stdout, g_lex_errors[i].suggestion);
+            fputc('}', stdout);
         }
     } else if (failed == 2) {
         for (int i = 0; i < g_syn_error_count; i++) {
             if (i > 0) fputc(',', stdout);
             fprintf(stdout, "{\"phase\":2,\"line\":%d,\"column\":%d,\"message\":", g_syn_errors[i].line, g_syn_errors[i].column);
-            print_json_string(stdout, g_syn_errors[i].message); fputc('}', stdout);
+            print_json_string(stdout, g_syn_errors[i].message);
+            fputs(",\"suggestion\":", stdout);
+            print_json_string(stdout, g_syn_errors[i].suggestion);
+            fputc('}', stdout);
         }
     } else if (failed == 3) {
         for (int i = 0; i < semRes.errorCount; i++) {
             if (i > 0) fputc(',', stdout);
             fprintf(stdout, "{\"phase\":3,\"line\":%d,\"column\":%d,\"message\":", semRes.errors[i].line, semRes.errors[i].column);
-            print_json_string(stdout, semRes.errors[i].message); fputc('}', stdout);
+            print_json_string(stdout, semRes.errors[i].message);
+            fputs(",\"suggestion\":", stdout);
+            print_json_string(stdout, semRes.errors[i].suggestion);
+            fputc('}', stdout);
         }
     }
     fputs("],\"phases\":{\"1\":", stdout);

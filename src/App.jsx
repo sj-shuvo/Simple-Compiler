@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { PRESETS } from './data/presets.js';
+import { DEFAULT_THEME_ID, THEMES, resolveThemeId } from './styles/themes.js';
 import {
   PHASE_META,
   compileAndRun,
@@ -11,6 +12,10 @@ import {
 } from './services/compilerApi.js';
 import Navbar from './components/layout/Navbar.jsx';
 import StepperFooter from './components/layout/StepperFooter.jsx';
+import {
+  GlobalThemeAtmosphere,
+  PanelThemeAtmosphere,
+} from './components/layout/ThemeAtmosphere.jsx';
 import CodeEditor from './components/editor/CodeEditor.jsx';
 import PhaseTabs from './components/phases/PhaseTabs.jsx';
 import OutputConsole, { DiagnosticCard } from './components/phases/OutputConsole.jsx';
@@ -48,7 +53,13 @@ export default function App() {
   const [dialect, setDialect] = useState('c');
   const [presetId, setPresetId] = useState(PRESETS.c[0].id);
   const [code, setCode] = useState(PRESETS.c[0].code);
-  const [theme, setTheme] = useState('dark');
+  const [themeId, setThemeId] = useState(() => {
+    try {
+      return resolveThemeId(localStorage.getItem('chronos-theme'));
+    } catch {
+      return DEFAULT_THEME_ID;
+    }
+  });
 
   const [compileResult, setCompileResult] = useState(null);
   const [serverBuildError, setServerBuildError] = useState(null);
@@ -103,13 +114,19 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-    if (theme === 'dark') {
+    const resolved = resolveThemeId(themeId);
+    document.documentElement.setAttribute('data-theme', resolved);
+    if (THEMES[resolved]?.isDark) {
       document.documentElement.classList.add('dark');
     } else {
       document.documentElement.classList.remove('dark');
     }
-  }, [theme]);
+    try {
+      localStorage.setItem('chronos-theme', resolved);
+    } catch {
+      // ignore storage failures
+    }
+  }, [themeId]);
 
   useEffect(() => {
     return () => {
@@ -656,7 +673,7 @@ export default function App() {
           <Phase1LexicalView
             phaseData={phaseRes.data}
             onTokenClick={handleTokenClick}
-            theme={theme}
+            theme={themeId}
           />
         );
       case 2:
@@ -664,7 +681,7 @@ export default function App() {
           <Phase2SyntaxView
             ast={phaseRes.data.ast}
             onSelectLine={handleJumpToLine}
-            theme={theme}
+            theme={themeId}
           />
         );
       case 3:
@@ -675,7 +692,7 @@ export default function App() {
           />
         );
       case 4:
-        return <Phase4IrView phaseData={phaseRes.data} theme={theme} />;
+        return <Phase4IrView phaseData={phaseRes.data} theme={themeId} />;
       case 5:
         return <Phase5OptimizerView phaseData={phaseRes.data} />;
       case 6:
@@ -692,15 +709,16 @@ export default function App() {
   };
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden">
+    <div className="chronos-shell relative h-screen w-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden">
+      <GlobalThemeAtmosphere themeId={themeId} />
       <Navbar
         dialect={dialect}
         onDialectChange={handleDialectChange}
         presetId={presetId}
         onPresetChange={handlePresetChange}
         onResetPreset={() => handlePresetChange(presetId)}
-        theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        themeId={themeId}
+        onSelectTheme={(nextId) => setThemeId(resolveThemeId(nextId))}
         onRun={handleRun}
         isRunning={vmState.status === 'compiling'}
       />
@@ -751,7 +769,7 @@ export default function App() {
             code={code}
             onChange={(next) => setCode(next)}
             dialect={dialect}
-            theme={theme}
+            theme={themeId}
             errors={compileResult?.errors || []}
             highlightedToken={highlightedToken}
             onRunShortcut={handleRun}
@@ -761,12 +779,14 @@ export default function App() {
         <div
           onMouseDown={startHorizontalResize}
           title="Drag to resize"
-          className="hidden lg:flex items-stretch justify-center w-[5px] -mx-[2px] cursor-col-resize group z-10 shrink-0"
+          className="chronos-split-divider hidden lg:flex items-stretch justify-center w-[5px] -mx-[2px] cursor-col-resize group z-10 shrink-0"
         >
           <div className="w-px bg-[var(--border-hairline)] group-hover:w-[2px] group-hover:bg-[var(--text-muted)] transition-all" />
         </div>
 
-        <section className="flex-1 min-w-0 min-h-[460px] lg:min-h-0 flex flex-col bg-[var(--bg-canvas)] border-t lg:border-t-0 border-[var(--border-hairline)]">
+        <section className="relative flex-1 min-w-0 min-h-[460px] lg:min-h-0 flex flex-col bg-[var(--bg-canvas)] border-t lg:border-t-0 border-[var(--border-hairline)] overflow-hidden">
+          <PanelThemeAtmosphere themeId={themeId} />
+
           <PhaseTabs
             tabs={TABS}
             activeTab={activeTab}
@@ -775,7 +795,7 @@ export default function App() {
             activeTiming={activeTiming}
           />
 
-          <div className="flex-1 min-h-0 p-6 overflow-hidden">
+          <div className="relative z-10 flex-1 min-h-0 p-6 overflow-hidden">
             {renderRightContent()}
           </div>
 
